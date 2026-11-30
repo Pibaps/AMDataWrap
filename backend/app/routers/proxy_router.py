@@ -14,6 +14,7 @@ from fastapi.responses import Response
 
 from ..config import settings
 from ..security import safe_fetch_bytes, validate_proxy_url
+from ..shared_cache import shared_cache_client
 
 proxy_router = APIRouter(tags=["proxy"])
 
@@ -86,6 +87,15 @@ async def artwork_proxy(
         raw_bytes, media_type = cached
         return Response(content=raw_bytes, media_type=media_type, headers=cache_headers)
 
+    # Tier 1: Shared Online Cache (R2 WebP cover read-through)
+    url_sha = hashlib.sha256(validated_url.encode("utf-8")).hexdigest()
+    shared_cover_key = f"norm/{url_sha}.webp"
+    if shared_cache_client.is_available():
+        remote_webp = await shared_cache_client.get_cover(shared_cover_key)
+        if remote_webp:
+            await asyncio.to_thread(_write_disk_cache, cache_dir, digest, remote_webp, "image/webp")
+            return Response(content=remote_webp, media_type="image/webp", headers=cache_headers)
+
     shared_client: httpx.AsyncClient | None = getattr(request.app.state, "proxy_http_client", None)
     own_client = shared_client is None
     client = shared_client or httpx.AsyncClient(
@@ -124,6 +134,8 @@ async def artwork_proxy(
             raw_bytes, media_type = await asyncio.to_thread(_transform, raw_bytes)
 
         await asyncio.to_thread(_write_disk_cache, cache_dir, digest, raw_bytes, media_type)
+        if shared_cache_client.is_available():
+            asyncio.create_task(shared_cache_client.put_cover(shared_cover_key, raw_bytes))
 
         return Response(
             content=raw_bytes,

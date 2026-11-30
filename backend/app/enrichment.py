@@ -7,6 +7,7 @@ import httpx
 
 from .db import db_session
 from .normalize import clean_group_key, normalize_basic, primary_artist_name, similarity_score
+from .shared_cache import meta_key_norm, shared_cache_client
 
 
 def _upgrade_artwork(url: str | None) -> str | None:
@@ -355,21 +356,32 @@ class EnrichmentManager:
                     tr = dict(r)
                     self.state["current_track"] = f"{tr['song_name']} — {tr['album_name'] or ''}"[:70]
 
-                    match = await self._search_itunes(client, tr["song_name"], tr["album_name"], tr["artist_name"])
-                    source = "itunes_search"
+                    match = None
+                    source = "shared_cache"
+                    shared_key = meta_key_norm(tr["artist_name"], tr["album_name"] or tr["song_name"])
+                    if shared_cache_client.is_available():
+                        cached_meta = await shared_cache_client.get_json("meta", shared_key)
+                        if cached_meta and (cached_meta.get("artwork_url") or cached_meta.get("artist")):
+                            match = cached_meta
+
                     if not match:
-                        match = await self._search_deezer(client, tr["song_name"], tr["album_name"], tr["artist_name"])
-                        source = "deezer_search"
-                    if not match or not match.get("artwork_url"):
-                        caa = await self._search_cover_art_archive(
-                            client, tr["song_name"], tr["album_name"], (match or {}).get("artist") or tr["artist_name"]
-                        )
-                        if caa:
-                            if match:
-                                match["artwork_url"] = caa["artwork_url"]
-                            else:
-                                match = caa
-                                source = "cover_art_archive"
+                        match = await self._search_itunes(client, tr["song_name"], tr["album_name"], tr["artist_name"])
+                        source = "itunes_search"
+                        if not match:
+                            match = await self._search_deezer(client, tr["song_name"], tr["album_name"], tr["artist_name"])
+                            source = "deezer_search"
+                        if not match or not match.get("artwork_url"):
+                            caa = await self._search_cover_art_archive(
+                                client, tr["song_name"], tr["album_name"], (match or {}).get("artist") or tr["artist_name"]
+                            )
+                            if caa:
+                                if match:
+                                    match["artwork_url"] = caa["artwork_url"]
+                                else:
+                                    match = caa
+                                    source = "cover_art_archive"
+                        if match and shared_cache_client.is_available():
+                            await shared_cache_client.put_json("meta", shared_key, match)
 
                     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
                     with db_session() as conn:
