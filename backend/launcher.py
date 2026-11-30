@@ -77,6 +77,13 @@ def _create_tray_image():
 
 
 def main(argv: list[str] | None = None) -> int:
+    # In PyInstaller windowed mode (console=False), sys.stdout/sys.stderr are None on Windows/macOS.
+    # Redirect to os.devnull so Uvicorn's logging formatter never crashes on `.isatty()`.
+    if sys.stdout is None:
+        sys.stdout = open(os.devnull, "w", encoding="utf-8")
+    if sys.stderr is None:
+        sys.stderr = open(os.devnull, "w", encoding="utf-8")
+
     parser = argparse.ArgumentParser(description="AMDataWrap Standalone Launcher")
     parser.add_argument("--port", type=int, default=int(os.environ.get("AMDW_PORT", "8000")))
     parser.add_argument("--host", type=str, default="127.0.0.1")
@@ -92,6 +99,8 @@ def main(argv: list[str] | None = None) -> int:
         host=args.host,
         port=port,
         log_level="warning" if getattr(sys, "frozen", False) else "info",
+        log_config=None if getattr(sys, "frozen", False) else uvicorn.config.LOGGING_CONFIG,
+        use_colors=False if getattr(sys, "frozen", False) else None,
         access_log=False,
     )
     server = uvicorn.Server(config)
