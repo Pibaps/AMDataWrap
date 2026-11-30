@@ -1,0 +1,20 @@
+name = "amdatawrap-cache"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+
+# Private R2 bucket (never enable r2.dev public subdomain!)
+[[r2_buckets]]
+binding = "CACHE_BUCKET"
+bucket_name = "amdatawrap-shared-cache"
+
+# D1 Free database for strict 0 EUR quota tracking (total_bytes & monthly_writes)
+[[d1_databases]]
+binding = "STATS_DB"
+database_name = "amdatawrap-cache-stats"
+database_id = "ae11d23d-f2d2-407f-a338-f62db275b016"
+
+[vars]
+# Hard safety caps strictly below Cloudflare R2 free tier (10 Go / 1M Class A writes)
+MAX_STORAGE_BYTES = "9000000000"
+MAX_MONTHLY_WRITES = "900000"
+# Set SHARED_CACHE_TOKEN as a secret via: npx wrangler secret put SHARED_CACHE_TOKEN

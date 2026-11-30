@@ -1,0 +1,18 @@
+{
+  "name": "AMDataWrap — Salon d'écoute",
+  "short_name": "AMDataWrap",
+  "description": "Analytique musicale locale & Salon vinyle 3D",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0f0c0a",
+  "theme_color": "#0f0c0a",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

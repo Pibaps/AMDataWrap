@@ -10,7 +10,8 @@ import httpx
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 
 from .analytics.duckdb_engine import configure_duckdb_global_allocator, ensure_parquet_snapshot
 from .config import settings
@@ -64,6 +65,12 @@ async def lifespan(app: FastAPI):
     proxy_client = getattr(app.state, "proxy_http_client", None)
     if proxy_client is not None:
         await proxy_client.aclose()
+    # Flush SQLite WAL cleanly on shutdown to protect against data loss
+    try:
+        async with async_db_session() as conn:
+            await conn.execute("PRAGMA wal_checkpoint(TRUNCATE);")
+    except Exception:
+        pass
 
 
 app = FastAPI(
@@ -100,6 +107,29 @@ app.include_router(importers_router)
 app.include_router(vinyl_router)
 app.include_router(live_hub_router)
 app.include_router(playback_router)
+
+
+# Serve built Vite frontend (`frontend-v4.1/dist`) in standalone/production mode
+_DIST_DIR = settings.frontend_dist_dir
+if _DIST_DIR.exists() and (_DIST_DIR / "index.html").is_file():
+    _ASSETS_DIR = _DIST_DIR / "assets"
+    if _ASSETS_DIR.is_dir():
+        app.mount("/assets", StaticFiles(directory=str(_ASSETS_DIR)), name="frontend-assets")
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    async def serve_spa(full_path: str):
+        if full_path.startswith(("api/", "apis/", "ws/")) or full_path in ("api", "apis", "ws"):
+            raise HTTPException(status_code=404, detail="Endpoint introuvable.")
+        # Serve root-level static files (manifest.webmanifest, sw.js, icons, etc.) safely
+        if full_path:
+            candidate = (_DIST_DIR / full_path).resolve()
+            try:
+                candidate.relative_to(_DIST_DIR.resolve())
+                if candidate.is_file():
+                    return FileResponse(str(candidate))
+            except ValueError:
+                pass
+        return FileResponse(str(_DIST_DIR / "index.html"))
 
 
 @app.exception_handler(HTTPException)

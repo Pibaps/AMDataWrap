@@ -179,3 +179,20 @@ npm run test:e2e
 
 Toute la documentation technique, les études de faisabilité 0 €, les plans d'architecture et les rapports de référence sont indexés dans **[docs/README.md](docs/README.md)**.  
 Pour une synthèse complète de la stack, du pipeline 3D et des limites du POC en vue d'un produit fini, voir **[README_TECHNIQUE.md](README_TECHNIQUE.md)**.
+
+
+---
+
+## Distribution autonome (Windows / macOS / Linux) & Cache partagé (0 €/mois)
+
+### Premier lancement des binaires GitHub Releases (sans certificat payant)
+- **Windows (SmartScreen)** : cliquez sur *Informations complémentaires* puis *Exécuter quand même*. Vous pouvez vérifier l'intégrité du `.zip` via son fichier `.sha256` fourni dans la release.
+- **macOS (Gatekeeper)** : les bundles `.app` sont signés *ad-hoc* (`codesign --force --deep --sign -`). Au premier lancement, autorisez l'application dans *Réglages Système → Confidentialité et sécurité*, ou exécutez :
+  ```bash
+  xattr -dr com.apple.quarantine AMDataWrap.app
+  ```
+- **Données persistantes** : `amdatawrap.sqlite`, `analytics_snapshot.parquet` et `artwork_cache/` sont stockés hors du dossier de l'exécutable (`%LOCALAPPDATA%\AMDataWrap`, `~/Library/Application Support/AMDataWrap`, `~/.local/share/amdatawrap`) afin de survivre aux mises à jour.
+- **PWA locale** : l'application s'ouvre sur `http://localhost:8000` (contexte sécurisé) et peut être installée en mode fenêtre depuis Chrome ou Edge.
+
+### Cache partagé en ligne (Cloudflare R2 + D1 Free)
+Pour mutualiser les pochettes WebP et métadonnées au sein d'un cercle privé à **0 €/mois**, déployez le Worker fourni dans `cache-worker/` (voir [cache-worker/README.md](cache-worker/README.md)), puis activez **Cache partagé** en bas à droite de l'interface.

@@ -28,6 +28,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from .db import db_session
 from .filters import FilterParams, build_where_clause, get_filter_params
 from .normalize import clean_group_key, similarity_score
+from .shared_cache import meta_key_norm, shared_cache_client
 
 vinyl_router = APIRouter(prefix="/api/v4", tags=["v4-vinyl"])
 
@@ -261,6 +262,13 @@ async def fetch_musicbrainz_vinyl_edition(
     if cached is not None:
         return cached or None
 
+    # Tier 1: Shared Online Cache (Read-Through, 1.5s timeout, silent fallback)
+    shared_key = meta_key_norm(artist_name, album_name)
+    shared_hit = await shared_cache_client.get_json("meta", shared_key)
+    if shared_hit and shared_hit.get("mbid_vinyl_release"):
+        _cache_set(ck, shared_hit, ttl_days=45)
+        return shared_hit
+
     own_client = client is None
     if own_client:
         client = httpx.AsyncClient(timeout=12.0, follow_redirects=True)
@@ -343,6 +351,7 @@ async def fetch_musicbrainz_vinyl_edition(
             "sides": sides,
         }
         _cache_set(ck, result, ttl_days=45)
+        await shared_cache_client.put_json("meta", shared_key, result)
         return result
     finally:
         if own_client:

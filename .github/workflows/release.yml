@@ -1,0 +1,135 @@
+name: AMDataWrap Release Build
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend-v4.1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Node 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: frontend-v4.1/package-lock.json
+      - name: Install frontend dependencies
+        run: npm ci
+      - name: Build Vite frontend
+        run: npm run build
+      - name: Upload frontend dist artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend-v4.1/dist
+          retention-days: 1
+
+  package:
+    needs: build-frontend
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact_name: linux-x64
+            ext: tar.gz
+          - os: windows-latest
+            artifact_name: windows-x64
+            ext: zip
+          - os: macos-latest
+            artifact_name: macos-arm64
+            ext: zip
+          - os: macos-15-intel
+            artifact_name: macos-x64
+            ext: zip
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download frontend dist
+        uses: actions/download-artifact@v4
+        with:
+          name: frontend-dist
+          path: frontend-v4.1/dist
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+
+      - name: Install backend + PyInstaller dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r backend/requirements.txt pyinstaller
+
+      - name: Build PyInstaller --onedir bundle
+        run: pyinstaller --clean --noconfirm packaging/amdatawrap.spec
+
+      - name: Ad-hoc codesign macOS .app bundle
+        if: runner.os == 'macOS'
+        run: codesign --force --deep --sign - dist/AMDataWrap.app
+
+      - name: Run automated smoke test (/api/health + /)
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            python packaging/smoke_test.py dist/AMDataWrap/AMDataWrap.exe
+          elif [ "${{ runner.os }}" = "macOS" ]; then
+            python packaging/smoke_test.py dist/AMDataWrap.app/Contents/MacOS/AMDataWrap
+          else
+            python packaging/smoke_test.py dist/AMDataWrap/AMDataWrap
+          fi
+
+      - name: Package release archive & SHA-256 checksum
+        shell: bash
+        run: |
+          VERSION="${GITHUB_REF_NAME:-dev}"
+          OUT_DIR="release-artifacts"
+          mkdir -p "$OUT_DIR"
+          BASE="AMDataWrap-${VERSION}-${{ matrix.artifact_name }}"
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            tar -czf "${OUT_DIR}/${BASE}.tar.gz" -C dist AMDataWrap
+            sha256sum "${OUT_DIR}/${BASE}.tar.gz" > "${OUT_DIR}/${BASE}.tar.gz.sha256"
+          elif [ "${{ runner.os }}" = "macOS" ]; then
+            ditto -c -k --sequesterRsrc --keepParent dist/AMDataWrap.app "${OUT_DIR}/${BASE}.zip"
+            shasum -a 256 "${OUT_DIR}/${BASE}.zip" > "${OUT_DIR}/${BASE}.zip.sha256"
+          else
+            powershell -Command "Compress-Archive -Path dist/AMDataWrap -DestinationPath '${OUT_DIR}/${BASE}.zip'"
+            sha256sum "${OUT_DIR}/${BASE}.zip" > "${OUT_DIR}/${BASE}.zip.sha256"
+          fi
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.artifact_name }}
+          path: release-artifacts/*
+          retention-days: 7
+
+  publish-release:
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: release-files
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: release-files/*

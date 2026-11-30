@@ -20,6 +20,8 @@ import { DetailDrawer } from "./components/DetailDrawer";
 import { FilterDrawer } from "./components/FilterDrawer";
 import { Header } from "./components/Header";
 import { HybridPlaybackDeck } from "./components/HybridPlaybackDeck";
+import { SharedCachePanel } from "./components/SharedCachePanel";
+import { UpdateBanner } from "./components/UpdateBanner";
 import { Loading } from "./components/ui";
 import { WelcomeOverlay } from "./components/WelcomeOverlay";
 import { useT } from "./i18n";
@@ -244,8 +246,14 @@ export const App: React.FC = () => {
       {/* Contextual Entity Drawers (Artist / Album / Day) */}
       <DetailDrawer />
 
+      {/* Non-blocking GitHub Releases update notification */}
+      <UpdateBanner />
+
       {/* Bottom Transport Bar & Turntable-Mounted YouTube OLED Monitor */}
       <HybridPlaybackDeck />
+
+      {/* Shared Cache privacy & Worker settings */}
+      <SharedCachePanel />
     </div>
   );
 };

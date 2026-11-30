@@ -6,9 +6,11 @@ import asyncio
 import json
 import shutil
 import tempfile
+import time
 from pathlib import Path
 from typing import Any
 
+import httpx
 from fastapi import APIRouter, Body, File, HTTPException, Query, Request, UploadFile
 from fastapi.responses import StreamingResponse
 
@@ -28,6 +30,7 @@ from ..enrichment import enrichment_manager
 from ..ingestion import ingest_zip
 from ..jobs.worker import job_worker
 from ..nlp.sentiment import analyze_lyrics_sentiment, save_track_lyrics_sentiment
+from ..shared_cache import shared_cache_client
 from ..schemas import (
     AudioDnaIn,
     ContinuumStatusOut,
@@ -38,6 +41,76 @@ from ..schemas import (
 )
 
 system_router = APIRouter(tags=["system"])
+
+_VERSION_CACHE_TTL_SEC = 86_400.0
+_version_cache: dict[str, Any] = {"checked_at": 0.0, "payload": None}
+
+
+def _parse_semver(tag: str) -> tuple[int, ...]:
+    cleaned = tag.strip().lstrip("vV").split("-", 1)[0]
+    parts = []
+    for p in cleaned.split("."):
+        try:
+            parts.append(int(p))
+        except ValueError:
+            parts.append(0)
+    return tuple(parts)
+
+
+@system_router.get("/api/version")
+async def check_version():
+    """Non-blocking GitHub Releases latest version check (24h in-memory cache, 2s timeout)."""
+    now = time.monotonic()
+    if _version_cache["payload"] is not None and (now - _version_cache["checked_at"]) < _VERSION_CACHE_TTL_SEC:
+        return _version_cache["payload"]
+
+    current = settings.app_version
+    repo = settings.github_repo
+    result: dict[str, Any] = {
+        "current_version": current,
+        "latest_version": None,
+        "update_available": False,
+        "release_url": f"https://github.com/{repo}/releases/latest",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=2.0) as client:
+            resp = await client.get(
+                f"https://api.github.com/repos/{repo}/releases/latest",
+                headers={"Accept": "application/vnd.github+json", "User-Agent": f"AMDataWrap/{current}"},
+            )
+            if resp.status_code == 200:
+                data = resp.json()
+                tag = str(data.get("tag_name") or "").strip()
+                if tag:
+                    result["latest_version"] = tag.lstrip("vV")
+                    result["update_available"] = _parse_semver(tag) > _parse_semver(current)
+                    if data.get("html_url"):
+                        result["release_url"] = data["html_url"]
+    except Exception:
+        pass
+
+    _version_cache["checked_at"] = now
+    _version_cache["payload"] = result
+    return result
+
+
+@system_router.get("/api/shared-cache/config")
+async def get_shared_cache_config():
+    """Return current shared cache opt-in status, Worker URL, and circuit-breaker state."""
+    return shared_cache_client.get_status()
+
+
+@system_router.put("/api/shared-cache/config")
+async def update_shared_cache_config(payload: dict[str, Any] = Body(...)):
+    """Update shared cache opt-in toggle, Worker URL, and private token."""
+    enabled = bool(payload.get("enabled", False))
+    worker_url = payload.get("worker_url")
+    token = payload.get("token")
+    return shared_cache_client.configure(
+        enabled=enabled,
+        worker_url=str(worker_url) if worker_url is not None else None,
+        token=str(token) if token is not None else None,
+    )
 
 
 @system_router.get("/api/health")

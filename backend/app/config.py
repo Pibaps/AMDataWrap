@@ -6,7 +6,15 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-ROOT_DIR = Path(__file__).resolve().parents[2]
+from .paths import (
+    get_bundle_root,
+    get_default_cache_dir,
+    get_default_data_dir,
+    get_frontend_dist_dir,
+    is_frozen,
+)
+
+ROOT_DIR = get_bundle_root()
 
 
 def load_dotenv(env_path: Path | None = None) -> dict[str, str]:
@@ -66,17 +74,19 @@ class Settings:
     db_path: Path
     parquet_path: Path
     artwork_cache_dir: Path
+    frontend_dist_dir: Path
     cors_origins: list[str]
     proxy_timeout_sec: float
     artwork_proxy_max_bytes: int
     audio_proxy_max_bytes: int
     default_user_id: int
+    github_repo: str = "Pibaps/AMDataWrap"
     app_version: str = "4.5.0"
 
 
 def load_settings(env_path: Path | None = None) -> Settings:
     load_dotenv(env_path)
-    default_data_dir = ROOT_DIR / "data"
+    default_data_dir = get_default_data_dir()
     db_raw = os.environ.get("AMDW_DB_PATH", "").strip()
     db_path = Path(db_raw).expanduser() if db_raw else (default_data_dir / "amdatawrap.sqlite")
     if not db_path.is_absolute():
@@ -88,20 +98,28 @@ def load_settings(env_path: Path | None = None) -> Settings:
         parquet_path = (ROOT_DIR / parquet_path).resolve()
 
     cache_raw = os.environ.get("AMDW_ARTWORK_CACHE_DIR", "").strip()
-    artwork_cache_dir = Path(cache_raw).expanduser() if cache_raw else (db_path.parent / "artwork_cache")
+    if cache_raw:
+        artwork_cache_dir = Path(cache_raw).expanduser()
+    elif db_raw:
+        artwork_cache_dir = db_path.parent / "artwork_cache"
+    else:
+        artwork_cache_dir = get_default_cache_dir()
     if not artwork_cache_dir.is_absolute():
         artwork_cache_dir = (ROOT_DIR / artwork_cache_dir).resolve()
 
+    default_env = "production" if is_frozen() else "development"
     return Settings(
-        env=os.environ.get("AMDW_ENV", "development").strip() or "development",
+        env=os.environ.get("AMDW_ENV", default_env).strip() or default_env,
         db_path=db_path,
         parquet_path=parquet_path,
         artwork_cache_dir=artwork_cache_dir,
+        frontend_dist_dir=get_frontend_dist_dir(),
         cors_origins=_parse_cors_origins(os.environ.get("AMDW_CORS_ORIGINS")),
         proxy_timeout_sec=_parse_float(os.environ.get("AMDW_PROXY_TIMEOUT_SEC"), 8.0),
         artwork_proxy_max_bytes=_parse_int(os.environ.get("AMDW_ARTWORK_PROXY_MAX_BYTES"), 10_485_760),
         audio_proxy_max_bytes=_parse_int(os.environ.get("AMDW_AUDIO_PROXY_MAX_BYTES"), 15_728_640),
         default_user_id=_parse_int(os.environ.get("AMDW_DEFAULT_USER_ID"), 1),
+        github_repo=os.environ.get("AMDW_GITHUB_REPO", "Pibaps/AMDataWrap").strip() or "Pibaps/AMDataWrap",
     )
 
 
