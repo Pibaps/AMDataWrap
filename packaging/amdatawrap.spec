@@ -24,7 +24,7 @@ for pkg in ("fastapi", "uvicorn", "pydantic", "starlette", "httpx"):
     except Exception:
         pass
 
-for pkg in ("pyarrow", "duckdb", "tzdata"):
+for pkg in ("pyarrow", "duckdb", "tzdata", "ytmusicapi", "certifi"):
     try:
         datas += collect_data_files(pkg)
     except Exception:
@@ -68,7 +68,7 @@ hiddenimports = [
     "_datetime",
 ]
 
-for mod in ("backend.app", "pystray"):
+for mod in ("backend.app", "pystray", "ytmusicapi"):
     try:
         hiddenimports += collect_submodules(mod)
     except Exception:
