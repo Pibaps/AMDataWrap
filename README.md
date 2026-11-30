@@ -177,4 +177,5 @@ npm run test:e2e
   - Nouvel endpoint `GET /api/v3/search/suggest` (auto-complétion artistes/albums/titres/genres avec navigation clavier).
   - Fallback fuzzy (Damerau-Levenshtein + `SequenceMatcher` insensible aux accents), suggestion *« Vouliez-vous dire… »*, résultats multi-entités (Artistes, Albums, Titres, Paroles) et filtres (périmètre, genre, année min/max, écoutes min, tri).
 
-Toute la documentation technique, les études de faisabilité 0 €, les plans d'architecture et les rapports de référence sont indexés dans **[docs/README.md](docs/README.md)**.
+Toute la documentation technique, les études de faisabilité 0 €, les plans d'architecture et les rapports de référence sont indexés dans **[docs/README.md](docs/README.md)**.  
+Pour une synthèse complète de la stack, du pipeline 3D et des limites du POC en vue d'un produit fini, voir **[README_TECHNIQUE.md](README_TECHNIQUE.md)**.
