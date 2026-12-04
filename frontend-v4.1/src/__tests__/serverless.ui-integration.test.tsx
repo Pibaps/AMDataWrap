@@ -45,4 +45,26 @@ describe("Serverless React UI Integration (Zero Backend)", () => {
     render(<SharedCachePanel />);
     expect(screen.getByRole("button", { name: /Cache partagé/i })).toBeInTheDocument();
   });
+
+  it("intercepts XMLHttpRequest POST /api/v4/import (HubPage upload path) without hitting network", async () => {
+    const csv = [
+      "Song Name,Artist Name,Album Name,Event Start Timestamp,Play Duration Milliseconds,Media Duration In Milliseconds",
+      "Get Lucky,Daft Punk,Random Access Memories,2024-05-01T18:30:00Z,369000,369000",
+    ].join("\n");
+    const fd = new FormData();
+    fd.append("file", new File([csv], "Apple Music Play Activity.csv", { type: "text/csv" }));
+    fd.append("provider", "apple_music");
+
+    const result = await new Promise<{ status: number; body: any }>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open("POST", "/api/v4/import");
+      xhr.onload = () => resolve({ status: xhr.status, body: JSON.parse(xhr.responseText) });
+      xhr.onerror = () => reject(new Error("XHR error"));
+      xhr.send(fd);
+    });
+
+    expect(result.status).toBe(200);
+    expect(result.body.ok).toBe(true);
+    expect(result.body.inserted).toBe(1);
+  });
 });

@@ -472,4 +472,94 @@ export function installServerlessTransport(): void {
   }
 
   (window as any).EventSource = ServerlessEventSource;
+
+  // Virtual XMLHttpRequest for /api/* uploads (used by HubPage.tsx for POST /api/v4/import)
+  const NativeXHR = window.XMLHttpRequest;
+  class ServerlessXMLHttpRequest {
+    readyState = 0;
+    status = 0;
+    statusText = "";
+    responseText = "";
+    response: any = "";
+    onload: ((ev: ProgressEvent) => void) | null = null;
+    onerror: ((ev: ProgressEvent) => void) | null = null;
+    onreadystatechange: (() => void) | null = null;
+    upload: {
+      onprogress: ((ev: ProgressEvent) => void) | null;
+      onload: ((ev: ProgressEvent) => void) | null;
+    } = { onprogress: null, onload: null };
+
+    private method = "GET";
+    private url = "";
+    private headers: Record<string, string> = {};
+    private nativeXhr: XMLHttpRequest | null = null;
+
+    open(method: string, url: string | URL, async = true): void {
+      this.method = method.toUpperCase();
+      this.url = String(url);
+      this.readyState = 1;
+      if (!this.url.startsWith("/api/") && NativeXHR) {
+        this.nativeXhr = new NativeXHR();
+        this.nativeXhr.open(method, this.url, async);
+      }
+    }
+
+    setRequestHeader(name: string, value: string): void {
+      this.headers[name] = value;
+      this.nativeXhr?.setRequestHeader(name, value);
+    }
+
+    abort(): void {
+      this.nativeXhr?.abort();
+    }
+
+    send(body?: Document | XMLHttpRequestBodyInit | null): void {
+      if (this.nativeXhr) {
+        this.nativeXhr.onload = (ev) => {
+          this.status = this.nativeXhr!.status;
+          this.statusText = this.nativeXhr!.statusText;
+          this.responseText = this.nativeXhr!.responseText;
+          this.response = this.nativeXhr!.response;
+          this.readyState = 4;
+          this.onload?.(ev);
+        };
+        this.nativeXhr.onerror = (ev) => this.onerror?.(ev);
+        this.nativeXhr.send(body);
+        return;
+      }
+
+      // Route /api/* directly to the in-browser serverless engine
+      try {
+        this.upload.onprogress?.(
+          new ProgressEvent("progress", { lengthComputable: true, loaded: 100, total: 100 })
+        );
+        this.upload.onload?.(new ProgressEvent("load"));
+      } catch {
+        // ignore synthetic event errors in older environments
+      }
+
+      void handleServerlessApi(this.url, {
+        method: this.method,
+        headers: Object.keys(this.headers).length > 0 ? this.headers : undefined,
+        body: (body as BodyInit) ?? undefined,
+      })
+        .then(async (res) => {
+          this.status = res.status;
+          this.statusText = res.statusText || (res.ok ? "OK" : "Error");
+          this.responseText = await res.text();
+          this.response = this.responseText;
+          this.readyState = 4;
+          this.onreadystatechange?.();
+          this.onload?.(new ProgressEvent("load"));
+        })
+        .catch(() => {
+          this.status = 0;
+          this.readyState = 4;
+          this.onerror?.(new ProgressEvent("error"));
+        });
+    }
+  }
+
+  (window as any).XMLHttpRequest = ServerlessXMLHttpRequest;
 }
+
