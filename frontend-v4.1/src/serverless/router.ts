@@ -134,6 +134,7 @@ export async function handleServerlessApi(input: RequestInfo | URL, init?: Reque
         worker_url: body.worker_url,
         ...(body.token !== undefined ? { token: body.token } : {}),
       });
+      browserEnrichment.notifyConfigChanged();
       return jsonResponse(status);
     }
   }

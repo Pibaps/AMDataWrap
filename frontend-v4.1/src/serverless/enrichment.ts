@@ -110,6 +110,11 @@ class BrowserEnrichmentEngine {
     return { ...this.snapshot };
   }
 
+  notifyConfigChanged(): void {
+    this.getSnapshot();
+    this.emit();
+  }
+
   stop(): EnrichmentSnapshot {
     this.running = false;
     this.abortController?.abort();
@@ -164,72 +169,127 @@ class BrowserEnrichmentEngine {
       cleanArtist && cleanSong.toLowerCase().startsWith(cleanArtist.toLowerCase())
         ? cleanSong
         : `${cleanArtist} ${cleanSong}`.trim();
-    const url = `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&media=music&entity=song&limit=3`;
-    try {
-      const res = await this.nativeFetch(url, { signal });
-      if (res.status === 429 || res.status === 403) {
-        this.snapshot.last_source = "itunes";
-        return false;
-      }
-      if (!res.ok) return false;
-      const data = await res.json();
-      const hit = Array.isArray(data?.results) ? data.results[0] : null;
-      if (!hit) {
-        track.not_found = true;
-        return false;
-      }
-      const artwork =
-        typeof hit.artworkUrl100 === "string"
-          ? hit.artworkUrl100.replace("100x100bb", "600x600bb")
-          : null;
-      const preview = typeof hit.previewUrl === "string" ? hit.previewUrl : null;
-      const year = typeof hit.releaseDate === "string" ? Number(hit.releaseDate.slice(0, 4)) || null : null;
-      const genre = typeof hit.primaryGenreName === "string" ? hit.primaryGenreName : null;
-      const durationMs = typeof hit.trackTimeMillis === "number" ? hit.trackTimeMillis : null;
 
-      if (artwork) track.artwork_url = artwork;
-      if (preview) track.preview_url = preview;
-      if (year) track.release_year = year;
-      if (genre && track.genre === "Unknown") track.genre = genre;
-      if (durationMs) track.duration_ms = durationMs;
-      track.enriched = true;
-      track.not_found = false;
-      this.snapshot.last_source = "itunes";
+    let artwork: string | null = null;
+    let preview: string | null = null;
+    let year: number | null = null;
+    let genre: string | null = null;
+    let durationMs: number | null = null;
 
-      // Propagate artwork & release_year to sibling tracks of the same album immediately
-      if (artwork && track.album_group_key) {
-        for (const sib of Object.values(serverlessDb.tracks)) {
-          if (sib.album_group_key === track.album_group_key) {
-            if (!sib.artwork_url) sib.artwork_url = artwork;
-            if (!sib.release_year && year) sib.release_year = year;
-            if (sib.genre === "Unknown" && genre) sib.genre = genre;
+    // 1. If Cloudflare Worker is active, use /v1/meta/search (zero browser CORS issues!)
+    if (r2Active) {
+      const cfg = sharedCacheClient.getConfig();
+      const headers: Record<string, string> = {};
+      if (cfg.token) headers["X-AMDW-Token"] = cfg.token;
+      try {
+        const wRes = await this.nativeFetch(
+          `${cfg.worker_url}/v1/meta/search?song=${encodeURIComponent(cleanSong)}&artist=${encodeURIComponent(cleanArtist)}`,
+          { headers, signal }
+        );
+        if (wRes.ok) {
+          const wData = await wRes.json();
+          if (wData?.ok) {
+            artwork = wData.artwork_url || null;
+            preview = wData.preview_url || null;
+            year = wData.release_year || null;
+            genre = wData.genre || null;
+            durationMs = wData.duration_ms || null;
           }
         }
+      } catch {
+        // fall through to direct browser resolvers
       }
+    }
 
-      if (r2Active) {
-        void sharedCacheClient
-          .putJson("tracks", cacheKey, {
-            artwork_url: track.artwork_url,
-            preview_url: track.preview_url,
-            video_id: track.youtube_video_id || undefined,
-            release_year: track.release_year,
-            genre: track.genre,
-            duration_ms: track.duration_ms,
-            source: "itunes-browser",
-          })
-          .then((ok) => {
-            if (ok) {
-              this.snapshot.r2_writes = (this.snapshot.r2_writes ?? 0) + 1;
-              this.emit();
-            }
-          });
+    // 2. Fallback to direct iTunes Search API
+    if (!artwork && !preview) {
+      const url = `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&media=music&entity=song&limit=3`;
+      try {
+        const res = await this.nativeFetch(url, { signal });
+        if (res.ok) {
+          const data = await res.json();
+          const hit = Array.isArray(data?.results) ? data.results[0] : null;
+          if (hit) {
+            artwork =
+              typeof hit.artworkUrl100 === "string"
+                ? hit.artworkUrl100.replace("100x100bb", "600x600bb")
+                : null;
+            preview = typeof hit.previewUrl === "string" ? hit.previewUrl : null;
+            year = typeof hit.releaseDate === "string" ? Number(hit.releaseDate.slice(0, 4)) || null : null;
+            genre = typeof hit.primaryGenreName === "string" ? hit.primaryGenreName : null;
+            durationMs = typeof hit.trackTimeMillis === "number" ? hit.trackTimeMillis : null;
+          }
+        }
+      } catch {
+        // iTunes may be CORS-blocked on some origins -> fall through to MusicBrainz
       }
+    }
 
-      return true;
-    } catch {
+    // 3. CORS-native MusicBrainz + Cover Art Archive fallback
+    if (!artwork && cleanArtist && (track.album_name || cleanSong)) {
+      try {
+        const alb = track.album_name || cleanSong;
+        const q = encodeURIComponent(`releasegroup:"${alb}" AND artist:"${cleanArtist}"`);
+        const mbRes = await this.nativeFetch(
+          `https://musicbrainz.org/ws/2/release-group/?query=${q}&fmt=json&limit=1`,
+          { signal }
+        );
+        if (mbRes.ok) {
+          const mb = await mbRes.json();
+          const rgId = mb?.["release-groups"]?.[0]?.id;
+          if (rgId) {
+            artwork = `https://coverartarchive.org/release-group/${rgId}/front-500`;
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    if (!artwork && !preview) {
       return false;
     }
+
+    if (artwork) track.artwork_url = artwork;
+    if (preview) track.preview_url = preview;
+    if (year) track.release_year = year;
+    if (genre && track.genre === "Unknown") track.genre = genre;
+    if (durationMs) track.duration_ms = durationMs;
+    track.enriched = true;
+    track.not_found = false;
+    this.snapshot.last_source = "itunes";
+
+    // Propagate artwork & release_year to sibling tracks of the same album immediately
+    if (artwork && track.album_group_key) {
+      for (const sib of Object.values(serverlessDb.tracks)) {
+        if (sib.album_group_key === track.album_group_key) {
+          if (!sib.artwork_url) sib.artwork_url = artwork;
+          if (!sib.release_year && year) sib.release_year = year;
+          if (sib.genre === "Unknown" && genre) sib.genre = genre;
+        }
+      }
+    }
+
+    if (r2Active) {
+      void sharedCacheClient
+        .putJson("tracks", cacheKey, {
+          artwork_url: track.artwork_url,
+          preview_url: track.preview_url,
+          video_id: track.youtube_video_id || undefined,
+          release_year: track.release_year,
+          genre: track.genre,
+          duration_ms: track.duration_ms,
+          source: "itunes-browser",
+        })
+        .then((ok) => {
+          if (ok) {
+            this.snapshot.r2_writes = (this.snapshot.r2_writes ?? 0) + 1;
+            this.emit();
+          }
+        });
+    }
+
+    return true;
   }
 
   start(): EnrichmentSnapshot {

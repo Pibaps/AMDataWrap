@@ -169,6 +169,71 @@ async function handleRequest(request: Request, env: Env): Promise<Response> {
     return Response.json({ ok: true, ...found }, { status: 200 });
   }
 
+  // CORS-free track metadata & artwork search (iTunes -> Deezer) for browser standalone mode
+  if (url.pathname === "/v1/meta/search" && request.method === "GET") {
+    const song = (url.searchParams.get("song") || "").trim();
+    const artist = (url.searchParams.get("artist") || "").trim();
+    if (!song) {
+      return Response.json({ error: "Missing song parameter" }, { status: 400 });
+    }
+    const term =
+      artist && song.toLowerCase().startsWith(artist.toLowerCase())
+        ? song
+        : `${artist} ${song}`.trim();
+    try {
+      const itunesRes = await fetch(
+        `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&media=music&entity=song&limit=3`,
+        { headers: { "User-Agent": "AMDataWrap-CacheWorker/1.0" } }
+      );
+      if (itunesRes.ok) {
+        const data = (await itunesRes.json()) as any;
+        const hit = Array.isArray(data?.results) ? data.results[0] : null;
+        if (hit) {
+          return Response.json({
+            ok: true,
+            source: "itunes-worker",
+            artwork_url:
+              typeof hit.artworkUrl100 === "string"
+                ? hit.artworkUrl100.replace("100x100bb", "600x600bb")
+                : null,
+            preview_url: typeof hit.previewUrl === "string" ? hit.previewUrl : null,
+            release_year:
+              typeof hit.releaseDate === "string" ? Number(hit.releaseDate.slice(0, 4)) || null : null,
+            genre: typeof hit.primaryGenreName === "string" ? hit.primaryGenreName : null,
+            duration_ms: typeof hit.trackTimeMillis === "number" ? hit.trackTimeMillis : null,
+          });
+        }
+      }
+    } catch {
+      // fall through to Deezer
+    }
+
+    try {
+      const dzRes = await fetch(
+        `https://api.deezer.com/search?q=${encodeURIComponent(term)}&limit=3`,
+        { headers: { "User-Agent": "AMDataWrap-CacheWorker/1.0" } }
+      );
+      if (dzRes.ok) {
+        const dz = (await dzRes.json()) as any;
+        const hit = Array.isArray(dz?.data) ? dz.data[0] : null;
+        if (hit) {
+          return Response.json({
+            ok: true,
+            source: "deezer-worker",
+            artwork_url: hit.album?.cover_big || hit.album?.cover_medium || null,
+            preview_url: hit.preview || null,
+            release_year: null,
+            genre: null,
+            duration_ms: typeof hit.duration === "number" ? hit.duration * 1000 : null,
+          });
+        }
+      }
+    } catch {
+      // ignore
+    }
+    return Response.json({ ok: false }, { status: 404 });
+  }
+
   const parsed = parseAssetRoute(url.pathname);
   if (!parsed) {
     return Response.json({ error: "Invalid asset path" }, { status: 400 });
