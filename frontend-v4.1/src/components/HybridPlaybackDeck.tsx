@@ -785,9 +785,9 @@ export const HybridPlaybackDeck: React.FC = () => {
       {/* Bottom Transport Bar */}
       <footer
         onPointerEnter={preconnectYouTube}
-        className="fixed bottom-0 inset-x-0 z-40 h-14 bg-bg-2 border-t border-line px-4 sm:px-7 flex items-center justify-between gap-3"
+        className="fixed bottom-0 inset-x-0 z-40 h-14 bg-bg-2 border-t border-line px-3 sm:px-7 flex items-center justify-between gap-2 sm:gap-3"
       >
-        <div className="flex items-center gap-2.5 min-w-0 w-1/3">
+        <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 flex-1 sm:flex-none sm:w-1/3 overflow-hidden">
           {nowPlaying ? (
             <>
               <Cover url={nowPlaying.artwork_url} alt={nowPlaying.song_name} size={36} />
@@ -814,14 +814,17 @@ export const HybridPlaybackDeck: React.FC = () => {
               )}
             </>
           ) : (
-            <div className="flex items-center gap-2 text-xs text-ink-3">
+            <div className="flex items-center gap-2 text-xs text-ink-3 min-w-0">
               <Disc3 className="w-4 h-4 text-ink-3 shrink-0" />
-              <span className="truncate">Platine en veille — clique sur START ou un sillon du vinyle 3D</span>
+              <span className="truncate">
+                Platine en veille
+                <span className="hidden sm:inline"> — clique sur START ou un sillon du vinyle 3D</span>
+              </span>
             </div>
           )}
         </div>
 
-        <div className="flex items-center gap-2 flex-1 max-w-xl">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0 sm:flex-1 sm:max-w-xl">
           <button
             onClick={() => prevVinylTrack()}
             disabled={!nowPlaying && !onPlatter}

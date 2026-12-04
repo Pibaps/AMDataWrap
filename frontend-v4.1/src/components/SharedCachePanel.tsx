@@ -66,7 +66,7 @@ export const SharedCachePanel: React.FC = () => {
         type="button"
         onClick={() => setOpen(true)}
         title="Paramètres du cache partagé (0 €/mois)"
-        className="fixed bottom-4 right-4 z-40 px-3 py-1.5 rounded-full text-xs font-medium bg-[#181412]/90 border border-white/15 text-stone-200 hover:border-amber/60 hover:text-white shadow-lg backdrop-blur"
+        className="fixed bottom-20 right-3 sm:bottom-4 sm:right-4 z-40 px-3 py-1.5 rounded-full text-xs font-medium bg-[#181412]/90 border border-white/15 text-stone-200 hover:border-amber/60 hover:text-white shadow-lg backdrop-blur"
       >
         Cache partagé
       </button>

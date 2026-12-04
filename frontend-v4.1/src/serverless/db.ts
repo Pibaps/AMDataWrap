@@ -566,12 +566,8 @@ export class ServerlessDatabase {
   /** Generates a rich multi-year demo dataset so users can test the app with 1 click. */
   loadDemoDataset(): StoredProfile {
     const existingDemo = this.state.profiles.find((p) => p.name === "Démo Vinyle");
-    if (existingDemo) {
-      this.activateProfile(existingDemo.id);
-      return existingDemo;
-    }
-
-    const profile = this.createProfile("Démo Vinyle", "standard");
+    const isBackfill = Boolean(existingDemo);
+    const profile = existingDemo || this.createProfile("Démo Vinyle", "standard");
     this.activateProfile(profile.id);
 
     const catalog = [
@@ -740,6 +736,21 @@ export class ServerlessDatabase {
         back_cover_url: null,
         medium_label_url: null,
       };
+      if (isBackfill) {
+        for (const [songName, , videoId] of entry.songs) {
+          const tk = makeTrackKey(entry.artist, songName, entry.album);
+          if (this.state.tracks[tk]) {
+            this.state.tracks[tk].artwork_url = entry.artwork_url;
+            this.state.tracks[tk].youtube_video_id = videoId;
+            this.state.tracks[tk].enriched = true;
+          }
+        }
+      }
+    }
+
+    if (isBackfill) {
+      this.schedulePersist();
+      return profile;
     }
 
     // Deterministic pseudo-random generator for reproducible demo data
