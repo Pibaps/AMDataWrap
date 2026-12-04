@@ -158,10 +158,19 @@ class BrowserEnrichmentEngine {
       this.snapshot.r2_misses = (this.snapshot.r2_misses ?? 0) + 1;
     }
 
-    const term = `${track.artist_name} ${track.song_name}`.trim();
+    const cleanArtist = track.artist_name.trim();
+    const cleanSong = track.song_name.trim();
+    const term =
+      cleanArtist && cleanSong.toLowerCase().startsWith(cleanArtist.toLowerCase())
+        ? cleanSong
+        : `${cleanArtist} ${cleanSong}`.trim();
     const url = `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&media=music&entity=song&limit=3`;
     try {
       const res = await this.nativeFetch(url, { signal });
+      if (res.status === 429 || res.status === 403) {
+        this.snapshot.last_source = "itunes";
+        return false;
+      }
       if (!res.ok) return false;
       const data = await res.json();
       const hit = Array.isArray(data?.results) ? data.results[0] : null;
@@ -222,15 +231,35 @@ class BrowserEnrichmentEngine {
 
     const signal = this.abortController.signal;
     void (async () => {
-      const queue = Object.values(serverlessDb.tracks).filter((t) => !t.enriched && !t.not_found);
+      // Prioritize most-played tracks first so top albums & 3D vinyl crate get covers immediately
+      const playCounts = new Map<string, number>();
+      for (const e of serverlessDb.events) {
+        playCounts.set(e.track_key, (playCounts.get(e.track_key) || 0) + 1);
+      }
+      const queue = Object.values(serverlessDb.tracks)
+        .filter((t) => !t.enriched && !t.not_found)
+        .sort((a, b) => (playCounts.get(b.track_key) || 0) - (playCounts.get(a.track_key) || 0));
+
+      let consecutiveErrors = 0;
       for (const track of queue) {
         if (!this.running || signal.aborted) break;
         this.snapshot.current_track = `${track.artist_name} — ${track.song_name}`;
         this.emit();
-        await this.enrichSingleTrack(track, signal);
+        const ok = await this.enrichSingleTrack(track, signal);
         this.getSnapshot();
         this.emit();
-        await new Promise((r) => setTimeout(r, 180));
+
+        if (this.snapshot.last_source === "r2") {
+          consecutiveErrors = 0;
+          await new Promise((r) => setTimeout(r, 25)); // R2 cache hits are near-instant
+        } else if (ok) {
+          consecutiveErrors = 0;
+          await new Promise((r) => setTimeout(r, 1200)); // Respect iTunes ~20 req/min public limit
+        } else {
+          consecutiveErrors += 1;
+          const backoffMs = Math.min(15_000, 1500 * Math.pow(2, Math.min(4, consecutiveErrors - 1)));
+          await new Promise((r) => setTimeout(r, backoffMs));
+        }
       }
       serverlessDb.schedulePersist();
       this.running = false;
