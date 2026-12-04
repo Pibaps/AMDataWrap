@@ -28,6 +28,51 @@ const DEFAULT_MAX_MONTHLY_WRITES = 900_000; // 10% margin under 1M Class A write
 const ALLOWED_TYPES = new Set(["covers", "meta", "tracks"]);
 const SAFE_KEY_RE = /^[a-z0-9/_-]{4,160}\.(webp|json)$/;
 
+const ALLOWED_IMAGE_HOSTS = [
+  /\.mzstatic\.com$/i,
+  /^coverartarchive\.org$/i,
+  /\.archive\.org$/i,
+  /\.dzcdn\.net$/i,
+  /^i\.scdn\.co$/i,
+  /^lh3\.googleusercontent\.com$/i,
+  /^resources\.tidal\.com$/i,
+  /^upload\.wikimedia\.org$/i,
+];
+
+function corsHeaders(request: Request): Record<string, string> {
+  const origin = request.headers.get("Origin") || "*";
+  return {
+    "Access-Control-Allow-Origin": origin,
+    "Access-Control-Allow-Methods": "GET, PUT, OPTIONS",
+    "Access-Control-Allow-Headers": "X-AMDW-Token, Content-Type",
+    "Access-Control-Max-Age": "86400",
+    "Vary": "Origin",
+  };
+}
+
+function withCors(request: Request, response: Response): Response {
+  const headers = new Headers(response.headers);
+  for (const [k, v] of Object.entries(corsHeaders(request))) {
+    headers.set(k, v);
+  }
+  return new Response(response.body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers,
+  });
+}
+
+function isAllowedImageUrl(raw: string): URL | null {
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "https:") return null;
+    if (!ALLOWED_IMAGE_HOSTS.some((re) => re.test(parsed.hostname))) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
 function currentYearMonth(): string {
   return new Date().toISOString().slice(0, 7); // YYYY-MM
 }
@@ -70,40 +115,84 @@ function parseAssetRoute(pathname: string): { type: string; r2Key: string } | nu
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
-    const url = new URL(request.url);
-
-    if (url.pathname === "/health") {
-      return Response.json({ status: "ok", service: "amdatawrap-cache" });
+    if (request.method === "OPTIONS") {
+      return new Response(null, { status: 204, headers: corsHeaders(request) });
     }
 
-    if (!checkToken(request, env)) {
-      return Response.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    const res = await handleRequest(request, env);
+    return withCors(request, res);
+  },
+};
 
-    const parsed = parseAssetRoute(url.pathname);
-    if (!parsed) {
-      return Response.json({ error: "Invalid asset path" }, { status: 400 });
-    }
+async function handleRequest(request: Request, env: Env): Promise<Response> {
+  const url = new URL(request.url);
 
-    const { type, r2Key } = parsed;
+  if (url.pathname === "/health") {
+    return Response.json({ status: "ok", service: "amdatawrap-cache", cors: true });
+  }
 
-    // -----------------------------------------------------------------------
-    // GET /v1/asset/{type}/{key} -> Read-Through from R2
-    // -----------------------------------------------------------------------
-    if (request.method === "GET") {
-      const obj = await env.CACHE_BUCKET.get(r2Key);
-      if (!obj) {
-        return new Response(null, { status: 404 });
-      }
-      const headers = new Headers();
-      obj.writeHttpMetadata(headers);
-      headers.set("ETag", obj.httpEtag);
-      headers.set("Cache-Control", "public, max-age=2592000, immutable");
-      if (!headers.has("Content-Type")) {
-        headers.set("Content-Type", type === "covers" ? "image/webp" : "application/json; charset=utf-8");
-      }
-      return new Response(obj.body, { status: 200, headers });
+  if (!checkToken(request, env)) {
+    return Response.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  // Optional CORS-safe artwork proxy for standalone WebGL textures (allowlisted CDNs only)
+  if (url.pathname === "/v1/proxy/image" && request.method === "GET") {
+    const targetRaw = url.searchParams.get("url") || "";
+    const targetUrl = isAllowedImageUrl(targetRaw);
+    if (!targetUrl) {
+      return Response.json({ error: "Disallowed image host" }, { status: 400 });
     }
+    const upstream = await fetch(targetUrl.toString(), {
+      headers: { "User-Agent": "AMDataWrap-CacheWorker/1.0" },
+    });
+    if (!upstream.ok) {
+      return new Response(null, { status: upstream.status });
+    }
+    const headers = new Headers();
+    headers.set("Content-Type", upstream.headers.get("Content-Type") || "image/jpeg");
+    headers.set("Cache-Control", "public, max-age=604800");
+    return new Response(upstream.body, { status: 200, headers });
+  }
+
+  // YouTube Music full-track videoId resolver (InnerTube WEB_REMIX, no API key required)
+  if (url.pathname === "/v1/ytmusic/search" && request.method === "GET") {
+    const song = (url.searchParams.get("song") || "").trim();
+    const artist = (url.searchParams.get("artist") || "").trim();
+    const album = (url.searchParams.get("album") || "").trim();
+    if (!song) {
+      return Response.json({ error: "Missing song parameter" }, { status: 400 });
+    }
+    const found = await searchYouTubeMusic(song, artist, album);
+    if (!found) {
+      return Response.json({ ok: false, video_id: null }, { status: 404 });
+    }
+    return Response.json({ ok: true, ...found }, { status: 200 });
+  }
+
+  const parsed = parseAssetRoute(url.pathname);
+  if (!parsed) {
+    return Response.json({ error: "Invalid asset path" }, { status: 400 });
+  }
+
+  const { type, r2Key } = parsed;
+
+  // -----------------------------------------------------------------------
+  // GET /v1/asset/{type}/{key} -> Read-Through from R2
+  // -----------------------------------------------------------------------
+  if (request.method === "GET") {
+    const obj = await env.CACHE_BUCKET.get(r2Key);
+    if (!obj) {
+      return new Response(null, { status: 404 });
+    }
+    const headers = new Headers();
+    obj.writeHttpMetadata(headers);
+    headers.set("ETag", obj.httpEtag);
+    headers.set("Cache-Control", "public, max-age=2592000, immutable");
+    if (!headers.has("Content-Type")) {
+      headers.set("Content-Type", type === "covers" ? "image/webp" : "application/json; charset=utf-8");
+    }
+    return new Response(obj.body, { status: 200, headers });
+  }
 
     // -----------------------------------------------------------------------
     // PUT /v1/asset/{type}/{key} -> Write-Once Populate-on-Miss with 0 EUR guard
@@ -196,6 +285,120 @@ export default {
       return Response.json({ ok: true, key: r2Key, bytes: size }, { status: 201 });
     }
 
-    return Response.json({ error: "Method not allowed" }, { status: 405 });
-  },
-};
+  return Response.json({ error: "Method not allowed" }, { status: 405 });
+}
+
+const HARD_PENALTY_KW = ["karaoke", "karaoké", "tribute", "cover", "parody", "reaction", "tutorial"];
+const SOFT_PENALTY_KW = ["live", "concert", "remix", "slowed", "sped up", "nightcore", "8d", "acoustic", "instrumental"];
+
+function tokenSimilarity(a: string, b: string): number {
+  const norm = (s: string) =>
+    s
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, " ")
+      .trim();
+  const na = norm(a);
+  const nb = norm(b);
+  if (!na || !nb) return 0;
+  if (na === nb) return 1;
+  const sa = new Set(na.split(" "));
+  const sb = new Set(nb.split(" "));
+  let inter = 0;
+  for (const w of sa) if (sb.has(w)) inter++;
+  return (2 * inter) / (sa.size + sb.size);
+}
+
+async function searchYouTubeMusic(
+  song: string,
+  artist: string,
+  album: string
+): Promise<{ video_id: string; title: string; artist: string; url: string; score: number } | null> {
+  const cleanAlbum = album && album.toLowerCase() !== "single / inconnu" ? album : "";
+  const query = [artist, song, cleanAlbum].filter(Boolean).join(" ").trim();
+  try {
+    const resp = await fetch("https://music.youtube.com/youtubei/v1/search?prettyPrint=false", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36",
+        "Origin": "https://music.youtube.com",
+        "Referer": "https://music.youtube.com/",
+      },
+      body: JSON.stringify({
+        context: {
+          client: {
+            clientName: "WEB_REMIX",
+            clientVersion: "1.20240501.01.00",
+            hl: "en",
+            gl: "US",
+          },
+        },
+        query,
+        params: "EgWKAQIIAWoMEAMQBBAJEAoQBRAV", // filter="songs"
+      }),
+    });
+    if (!resp.ok) return null;
+    const data = (await resp.json()) as any;
+    const candidates: Array<{ videoId: string; title: string; subtitle: string }> = [];
+
+    const walk = (node: any): void => {
+      if (!node || typeof node !== "object") return;
+      if (node.musicResponsiveListItemRenderer) {
+        const r = node.musicResponsiveListItemRenderer;
+        const vid =
+          r.playlistItemData?.videoId ||
+          r.overlay?.musicItemThumbnailOverlayRenderer?.content?.musicPlayButtonRenderer
+            ?.playNavigationEndpoint?.watchEndpoint?.videoId;
+        if (typeof vid === "string" && /^[a-zA-Z0-9_-]{11}$/.test(vid)) {
+          const cols = r.flexColumns || [];
+          const title =
+            cols[0]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs
+              ?.map((x: any) => x.text)
+              .join("") || "";
+          const subtitle =
+            cols[1]?.musicResponsiveListItemFlexColumnRenderer?.text?.runs
+              ?.map((x: any) => x.text)
+              .join("") || "";
+          candidates.push({ videoId: vid, title, subtitle });
+        }
+      }
+      if (Array.isArray(node)) {
+        for (const item of node) walk(item);
+      } else {
+        for (const val of Object.values(node)) walk(val);
+      }
+    };
+    walk(data);
+
+    if (candidates.length === 0) return null;
+    const reqCtx = `${song} ${cleanAlbum}`.toLowerCase();
+    let best: { video_id: string; title: string; artist: string; url: string; score: number } | null = null;
+    for (const c of candidates.slice(0, 10)) {
+      let score =
+        tokenSimilarity(song, c.title) * 0.65 + tokenSimilarity(artist, c.subtitle) * 0.35;
+      const candText = `${c.title} ${c.subtitle}`.toLowerCase();
+      for (const kw of HARD_PENALTY_KW) {
+        if (candText.includes(kw) && !reqCtx.includes(kw)) score -= 0.45;
+      }
+      for (const kw of SOFT_PENALTY_KW) {
+        if (candText.includes(kw) && !reqCtx.includes(kw)) score -= 0.3;
+      }
+      if (!best || score > best.score) {
+        best = {
+          video_id: c.videoId,
+          title: c.title || song,
+          artist: c.subtitle || artist,
+          url: `https://music.youtube.com/watch?v=${c.videoId}`,
+          score: Math.round(score * 1000) / 1000,
+        };
+      }
+    }
+    return best;
+  } catch {
+    return null;
+  }
+}
+
+

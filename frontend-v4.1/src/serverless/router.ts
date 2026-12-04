@@ -1,0 +1,475 @@
+/**
+ * Unified Serverless /api/* Router & Browser Transport Interceptor.
+ * When standalone mode is active (VITE_STANDALONE=true or ?standalone=1),
+ * intercepts fetch("/api/...") and EventSource("/api/enrichment/stream")
+ * and routes them to the 100% browser-local engine (IndexedDB + fflate + Cloudflare R2).
+ */
+
+import {
+  computeAtlas,
+  computeBehavior,
+  computeCamelot,
+  computeCapabilities,
+  computeChrono,
+  computeCompass,
+  computeDetailAlbum,
+  computeDetailArtist,
+  computeDetailDay,
+  computeEras,
+  computeFilters,
+  computeGalaxy,
+  computeHistory,
+  computeIceberg,
+  computeOverview,
+  computePersona,
+  computeScience,
+  computeSearch,
+  computeSessions,
+  computeTops,
+  computeVinylCrate,
+  computeVinylDetail,
+  computeWrapped,
+  exportHistoryCsv,
+} from "./analytics";
+import { serverlessDb } from "./db";
+import { browserEnrichment } from "./enrichment";
+import { IMPORT_GUIDES, parseImportedFile, previewImportedFile } from "./importers";
+import { sharedCacheClient } from "./sharedCache";
+
+function jsonResponse(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "Content-Type": "application/json; charset=utf-8" },
+  });
+}
+
+async function readJsonBody(init?: RequestInit): Promise<any> {
+  if (!init?.body) return {};
+  if (typeof init.body === "string") {
+    try {
+      return JSON.parse(init.body);
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
+function buildProfileList() {
+  return serverlessDb.profiles.map((p) => {
+    const pids = new Set(serverlessDb.resolveProfileIds(p.id));
+    const evs = serverlessDb.events.filter((e) => pids.has(e.profile_id));
+    const sources = serverlessDb.sources.filter((s) => s.profile_id === p.id);
+    return {
+      ...p,
+      total_plays: evs.length,
+      events_count: evs.length,
+      unique_tracks: new Set(evs.map((e) => e.track_key)).size,
+      platforms: Array.from(new Set(evs.map((e) => e.source_provider))),
+      sources,
+    };
+  });
+}
+
+export async function handleServerlessApi(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  await serverlessDb.ensureLoaded();
+
+  const rawUrl = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+  const method = (init?.method || (typeof input !== "string" && !(input instanceof URL) ? input.method : "GET") || "GET").toUpperCase();
+  const parsed = new URL(rawUrl, "http://localhost");
+  const path = parsed.pathname;
+  const qs = parsed.searchParams;
+
+  // --- System & Health ---
+  if (path === "/api/health" && method === "GET") {
+    const active = serverlessDb.getActiveProfile();
+    const hasData = serverlessDb.events.length > 0;
+    return jsonResponse({
+      status: "ok",
+      version: "4.1.0-serverless",
+      mode: "serverless",
+      has_data: hasData,
+      meta: active ? { profile: active.name, events: serverlessDb.events.length } : null,
+      enrichment: browserEnrichment.getSnapshot(),
+      parquet_snapshot: {
+        exists: hasData,
+        path: "indexeddb://amdatawrap_v4_serverless",
+        rows: serverlessDb.events.length,
+        exported_at: null,
+        size_bytes: 0,
+      },
+      jobs: { running: false, pending: 0, completed: 0, failed: 0 },
+    });
+  }
+
+  if (path === "/api/version" && method === "GET") {
+    return jsonResponse({
+      current_version: "4.1.0-serverless",
+      latest_version: null,
+      update_available: false,
+      release_url: "https://github.com/Pibaps/AMDataWrap/releases",
+    });
+  }
+
+  if (path === "/api/shared-cache/config") {
+    if (method === "GET") {
+      return jsonResponse(sharedCacheClient.getStatus());
+    }
+    if (method === "PUT" || method === "POST") {
+      const body = await readJsonBody(init);
+      const status = sharedCacheClient.updateConfig({
+        enabled: body.enabled,
+        worker_url: body.worker_url,
+        ...(body.token !== undefined ? { token: body.token } : {}),
+      });
+      return jsonResponse(status);
+    }
+  }
+
+  if (path === "/api/artwork-proxy" && method === "GET") {
+    const target = qs.get("url") || "";
+    const w = Number(qs.get("w") || 400);
+    if (!target) return jsonResponse({ error: "Missing url" }, 400);
+    return sharedCacheClient.resolveArtworkResponse(target, w);
+  }
+
+  // --- Demo Dataset ---
+  if (path === "/api/demo/load" && method === "POST") {
+    const profile = serverlessDb.loadDemoDataset();
+    return jsonResponse({ ok: true, profile_id: profile.id, events: serverlessDb.events.length });
+  }
+
+  // --- Filters & Capabilities ---
+  if (path === "/api/filters" && method === "GET") {
+    return jsonResponse(computeFilters(qs));
+  }
+  if (path === "/api/v4/profile/capabilities" && method === "GET") {
+    return jsonResponse(computeCapabilities(qs));
+  }
+
+  // --- Profiles ---
+  if (path === "/api/v4/profiles" && method === "GET") {
+    return jsonResponse({ profiles: buildProfileList() });
+  }
+  if (path === "/api/v4/profiles" && method === "POST") {
+    const body = await readJsonBody(init);
+    const p = serverlessDb.createProfile(body.name || "Nouveau profil", body.kind || "standard", body.merged_profile_ids || []);
+    return jsonResponse({ profile: p, profiles: buildProfileList() }, 201);
+  }
+
+  const profileExportMatch = path.match(/^\/api\/v4\/profiles\/(\d+)\/export$/);
+  if (profileExportMatch && method === "GET") {
+    const backup = serverlessDb.exportProfileBackup(Number(profileExportMatch[1]));
+    if (!backup) return jsonResponse({ error: "Not found" }, 404);
+    return new Response(JSON.stringify(backup, null, 2), {
+      status: 200,
+      headers: {
+        "Content-Type": "application/json",
+        "Content-Disposition": `attachment; filename="amdatawrap-profile-${profileExportMatch[1]}.json"`,
+      },
+    });
+  }
+
+  if (path === "/api/v4/profiles/import-backup" && method === "POST") {
+    const fd = init?.body instanceof FormData ? init.body : null;
+    const file = fd?.get("file");
+    if (!(file instanceof File)) return jsonResponse({ error: "Missing file" }, 400);
+    const parsedBackup = await parseImportedFile(file, "backup");
+    const p = serverlessDb.createProfile(file.name.replace(/\.json$/i, "") || "Backup");
+    serverlessDb.activateProfile(p.id);
+    const { inserted } = serverlessDb.addImportedBatch({
+      profileId: p.id,
+      provider: "backup",
+      filename: file.name,
+      events: parsedBackup.events,
+      tracks: parsedBackup.tracks,
+    });
+    return jsonResponse({ ok: true, profile: p, inserted });
+  }
+
+  const profileActivateMatch = path.match(/^\/api\/v4\/profiles\/(\d+)\/activate$/);
+  if (profileActivateMatch && method === "POST") {
+    const p = serverlessDb.activateProfile(Number(profileActivateMatch[1]));
+    if (!p) return jsonResponse({ error: "Not found" }, 404);
+    return jsonResponse({ ok: true, profile: p, profiles: buildProfileList() });
+  }
+
+  const sourceDelMatch = path.match(/^\/api\/v4\/profiles\/(\d+)\/sources\/(\d+)$/);
+  if (sourceDelMatch && method === "DELETE") {
+    const ok = serverlessDb.deleteSource(Number(sourceDelMatch[1]), Number(sourceDelMatch[2]));
+    return jsonResponse({ ok, profiles: buildProfileList() }, ok ? 200 : 404);
+  }
+
+  const profileIdMatch = path.match(/^\/api\/v4\/profiles\/(\d+)$/);
+  if (profileIdMatch) {
+    const pid = Number(profileIdMatch[1]);
+    if (method === "DELETE") {
+      const ok = serverlessDb.deleteProfile(pid);
+      return jsonResponse({ ok, profiles: buildProfileList() }, ok ? 200 : 404);
+    }
+    if (method === "PATCH" || method === "PUT") {
+      const body = await readJsonBody(init);
+      const p = serverlessDb.renameProfile(pid, body.name || "");
+      return jsonResponse({ ok: Boolean(p), profile: p, profiles: buildProfileList() });
+    }
+  }
+
+  // --- Imports ---
+  if (path === "/api/v4/import/guides" && method === "GET") {
+    return jsonResponse(IMPORT_GUIDES);
+  }
+  if (path === "/api/v4/import/preview" && method === "POST") {
+    const fd = init?.body instanceof FormData ? init.body : null;
+    const file = fd?.get("file");
+    if (!(file instanceof File)) return jsonResponse({ error: "Missing file" }, 400);
+    return jsonResponse(await previewImportedFile(file));
+  }
+  if (path === "/api/v4/import" && method === "POST") {
+    const fd = init?.body instanceof FormData ? init.body : null;
+    const file = fd?.get("file");
+    if (!(file instanceof File)) return jsonResponse({ error: "Missing file" }, 400);
+    const providerHint = String(fd?.get("provider") || "auto");
+    const profileName = String(fd?.get("profile_name") || "").trim();
+    const profileIdRaw = fd?.get("profile_id");
+
+    const parsedImport = await parseImportedFile(file, providerHint);
+    let profile = profileIdRaw
+      ? serverlessDb.profiles.find((p) => p.id === Number(profileIdRaw)) || null
+      : null;
+    if (!profile) {
+      profile = serverlessDb.createProfile(profileName || file.name.replace(/\.(zip|csv|json)$/i, ""));
+      serverlessDb.activateProfile(profile.id);
+    }
+
+    const { source, inserted } = serverlessDb.addImportedBatch({
+      profileId: profile.id,
+      provider: parsedImport.provider,
+      filename: file.name,
+      events: parsedImport.events,
+      tracks: parsedImport.tracks,
+      lyricEvents: parsedImport.lyricEvents,
+    });
+
+    return jsonResponse({
+      ok: true,
+      job_id: `local-${source.id}`,
+      status: "completed",
+      profile_id: profile.id,
+      provider: parsedImport.provider,
+      inserted,
+      events_count: inserted,
+    });
+  }
+  if (path.startsWith("/api/v4/import/progress/") && method === "GET") {
+    return jsonResponse({ status: "completed", progress: 100, message: "Import terminé" });
+  }
+  if (path === "/api/v4/tracking/setup" && method === "GET") {
+    return jsonResponse({
+      extension_connected: false,
+      mode: "serverless",
+      instructions: "En mode 100 % navigateur sans backend, importez vos archives directement dans l'onglet Hub.",
+    });
+  }
+
+  // --- Analytics ---
+  if (path === "/api/analytics/overview") return jsonResponse(computeOverview(qs));
+  if (path === "/api/analytics/tops/artists") return jsonResponse(computeTops("artists", qs));
+  if (path === "/api/analytics/tops/albums") return jsonResponse(computeTops("albums", qs));
+  if (path === "/api/analytics/tops/tracks") return jsonResponse(computeTops("tracks", qs));
+  if (path === "/api/analytics/tops/genres") return jsonResponse(computeTops("genres", qs));
+  if (path === "/api/analytics/chronobiology") return jsonResponse(computeChrono(qs));
+  if (path === "/api/analytics/persona") return jsonResponse(computePersona(qs));
+  if (path === "/api/analytics/behavior") return jsonResponse(computeBehavior(qs));
+  if (path === "/api/analytics/wrapped") return jsonResponse(computeWrapped(qs));
+  if (path === "/api/analytics/galaxy") return jsonResponse(computeGalaxy(qs));
+  if (path === "/api/v3/analytics/science") return jsonResponse(computeScience(qs));
+  if (path === "/api/v3/analytics/eras") return jsonResponse(computeEras(qs));
+  if (path === "/api/v3/analytics/camelot") return jsonResponse(computeCamelot(qs));
+  if (path === "/api/v3/analytics/atlas") return jsonResponse(computeAtlas(qs));
+  if (path === "/api/v3/analytics/compass") return jsonResponse(computeCompass(qs));
+  if (path === "/api/v3/analytics/iceberg") return jsonResponse(computeIceberg(qs));
+  if (path === "/api/v3/search") return jsonResponse(computeSearch(qs));
+  if (path === "/api/v3/search/suggest") {
+    const res = computeSearch(qs);
+    return jsonResponse({ suggestions: res.tracks.slice(0, 8).map((t) => `${t.artist_name} — ${t.song_name}`) });
+  }
+  if (path === "/api/sessions") return jsonResponse(computeSessions(qs));
+  if (path === "/api/history") return jsonResponse(computeHistory(qs));
+  if (path === "/api/history/export.csv") {
+    return new Response(exportHistoryCsv(qs), {
+      status: 200,
+      headers: {
+        "Content-Type": "text/csv; charset=utf-8",
+        "Content-Disposition": 'attachment; filename="amdatawrap-history.csv"',
+      },
+    });
+  }
+
+  // --- Details ---
+  const artistDetailMatch = path.match(/^\/api\/detail\/artist\/(.+)$/);
+  if (artistDetailMatch) return jsonResponse(computeDetailArtist(decodeURIComponent(artistDetailMatch[1]), qs));
+  const albumDetailMatch = path.match(/^\/api\/detail\/album\/(.+)$/);
+  if (albumDetailMatch) return jsonResponse(computeDetailAlbum(decodeURIComponent(albumDetailMatch[1]), qs));
+  const dayDetailMatch = path.match(/^\/api\/detail\/day\/(.+)$/);
+  if (dayDetailMatch) return jsonResponse(computeDetailDay(decodeURIComponent(dayDetailMatch[1]), qs));
+
+  // --- Vinyl Studio ---
+  if (path === "/api/v4/vinyl/crate") return jsonResponse(computeVinylCrate(qs));
+  const vinylEnrichMatch = path.match(/^\/api\/v4\/vinyl\/(.+)\/enrich$/);
+  if (vinylEnrichMatch && method === "POST") {
+    const albumKey = decodeURIComponent(vinylEnrichMatch[1]);
+    const detail = computeDetailAlbum(albumKey, qs);
+    await browserEnrichment.enrichVinylPressing(
+      albumKey,
+      detail.summary.album_name || albumKey,
+      detail.summary.artist_name || ""
+    );
+    const tracks = Object.values(serverlessDb.tracks).filter((t) => t.album_group_key === albumKey);
+    for (const t of tracks.slice(0, 6)) {
+      await browserEnrichment.enrichSingleTrack(t);
+    }
+    serverlessDb.schedulePersist();
+    return jsonResponse(computeVinylDetail(albumKey, qs));
+  }
+  const vinylDetailMatch = path.match(/^\/api\/v4\/vinyl\/(.+)$/);
+  if (vinylDetailMatch) return jsonResponse(computeVinylDetail(decodeURIComponent(vinylDetailMatch[1]), qs));
+
+  // --- Playback & External ---
+  if (path === "/api/v4/playback/resolve") {
+    const body = method === "POST" ? await readJsonBody(init) : {};
+    const artist = String(body.artist || qs.get("artist") || "");
+    const title = String(body.title || body.song || qs.get("title") || qs.get("song") || "");
+    const album = String(body.album || qs.get("album") || "");
+    const trackKey = body.track_key || qs.get("track_key") || undefined;
+    const forceRefresh = body.force_refresh === true || qs.get("force_refresh") === "true";
+    return jsonResponse(
+      await browserEnrichment.resolvePlayback({
+        artist,
+        title,
+        album,
+        track_key: trackKey,
+        force_refresh: forceRefresh,
+      })
+    );
+  }
+  if (path === "/api/v4/playback/apple-hints") {
+    const song = qs.get("song") || "";
+    const artist = qs.get("artist") || "";
+    const tk = qs.get("track_key") || "";
+    const existing =
+      (tk ? serverlessDb.tracks[tk] : undefined) ||
+      Object.values(serverlessDb.tracks).find(
+        (t) =>
+          t.song_name.toLowerCase() === song.toLowerCase() &&
+          (!artist || t.artist_name.toLowerCase() === artist.toLowerCase())
+      );
+    return jsonResponse({
+      ok: Boolean(existing),
+      track_key: existing?.track_key || tk,
+      album_key: existing?.album_group_key ?? null,
+      apple_song_id: existing?.apple_song_id ?? null,
+      isrcs: existing?.isrc ? [existing.isrc] : [],
+      artist_name: existing?.artist_name || artist,
+      album_name: existing?.album_name || "",
+    });
+  }
+  if (path === "/api/v4/playback/scrobble" && method === "POST") {
+    const body = await readJsonBody(init);
+    const ev = serverlessDb.recordScrobble({
+      song_name: String(body.song_name || body.title || ""),
+      artist_name: String(body.artist_name || body.artist || ""),
+      album_name: String(body.album_name || body.album || ""),
+      play_duration_ms: Number(body.play_duration_ms || body.played_ms || 180_000),
+      media_duration_ms: Number(body.media_duration_ms || body.duration_ms || 180_000),
+      provider: String(body.provider || body.source_provider || "youtube_iframe"),
+    });
+    return jsonResponse({ ok: Boolean(ev), event_id: ev?.id ?? null });
+  }
+  if (path === "/api/external/lyrics") {
+    const artist = qs.get("artist") || "";
+    const title = qs.get("title") || qs.get("song") || "";
+    const album = qs.get("album") || "";
+    return jsonResponse(await browserEnrichment.fetchLyrics(artist, title, album));
+  }
+  if (path === "/api/external/track-bpm") {
+    const artist = qs.get("artist") || "";
+    const song = qs.get("song") || qs.get("title") || "";
+    return jsonResponse(browserEnrichment.lookupTrackBpm(artist, song));
+  }
+
+  // --- Enrichment ---
+  if (path === "/api/enrichment/status") return jsonResponse(browserEnrichment.getSnapshot());
+  if (path === "/api/enrichment/start" && method === "POST") return jsonResponse(browserEnrichment.start());
+  if (path === "/api/enrichment/stop" && method === "POST") return jsonResponse(browserEnrichment.stop());
+  if (path === "/api/v4/enrichment/repair" && method === "POST") {
+    const queued = browserEnrichment.repairMissing();
+    if (queued > 0) browserEnrichment.start();
+    return jsonResponse({ ok: true, queued_tracks: queued });
+  }
+
+  return jsonResponse({ error: `Unknown serverless route: ${method} ${path}` }, 404);
+}
+
+let installed = false;
+
+/**
+ * Installs the browser-local fetch + EventSource interceptor for `/api/*` requests.
+ * All external URLs (iTunes, LRCLIB, Cloudflare R2 Worker, etc.) pass straight through
+ * to the native `fetch`.
+ */
+export function installServerlessTransport(): void {
+  if (installed || typeof window === "undefined") return;
+  installed = true;
+
+  const nativeFetch = window.fetch.bind(window);
+  sharedCacheClient.setNativeFetch(nativeFetch);
+  browserEnrichment.setNativeFetch(nativeFetch);
+
+  window.fetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const urlStr = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (urlStr.startsWith("/api/")) {
+      return handleServerlessApi(input, init);
+    }
+    return nativeFetch(input, init);
+  };
+
+  // Virtual EventSource for /api/enrichment/stream
+  const NativeEventSource = window.EventSource;
+  class ServerlessEventSource {
+    onmessage: ((ev: MessageEvent) => void) | null = null;
+    onerror: ((ev: Event) => void) | null = null;
+    readyState = 1;
+    private unsub: (() => void) | null = null;
+
+    constructor(url: string | URL) {
+      const s = String(url);
+      if (!s.startsWith("/api/enrichment/stream")) {
+        if (NativeEventSource) {
+          return new NativeEventSource(url) as any;
+        }
+        return;
+      }
+      this.unsub = browserEnrichment.subscribe((snap) => {
+        if (this.onmessage) {
+          this.onmessage(new MessageEvent("message", { data: JSON.stringify(snap) }));
+        }
+      });
+      // Emit initial snapshot asynchronously
+      setTimeout(() => {
+        if (this.onmessage) {
+          this.onmessage(
+            new MessageEvent("message", { data: JSON.stringify(browserEnrichment.getSnapshot()) })
+          );
+        }
+      }, 20);
+    }
+
+    close(): void {
+      this.readyState = 2;
+      this.unsub?.();
+      this.unsub = null;
+    }
+  }
+
+  (window as any).EventSource = ServerlessEventSource;
+}

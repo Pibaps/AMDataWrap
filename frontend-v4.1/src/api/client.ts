@@ -216,11 +216,32 @@ export const API = {
   trackingSetup: "/api/v4/tracking/setup",
 } as const;
 
+import { isStandaloneMode } from "../serverless/config";
+import { sharedCacheClient } from "../serverless/sharedCache";
+
 /**
  * Proxied artwork URL (CORS-safe for WebGL textures / canvas).
  * Normalises `http://` URLs (Cover Art Archive returns http links) to https.
+ * In standalone (zero-backend) mode, resolves via Cloudflare R2 Worker proxy or direct HTTPS.
  */
 export function coverUrl(url: string | null | undefined, size = 400): string | null {
+  if (!url) return null;
+  let u = url.trim();
+  if (u.startsWith("//")) u = `https:${u}`;
+  if (u.startsWith("http://")) u = `https://${u.slice(7)}`;
+  if (!u.startsWith("https://")) return null;
+  if (isStandaloneMode()) {
+    return sharedCacheClient.getArtworkDisplayUrl(u, size);
+  }
+  return `/api/artwork-proxy?url=${encodeURIComponent(u)}&w=${size}&fmt=webp`;
+}
+
+/**
+ * Fetch-routed artwork URL for WebGL textures & Canvas exports.
+ * Always targets `/api/artwork-proxy` so standalone mode intercepts it via `window.fetch`
+ * (benefiting from Cloudflare R2 read-through, X-AMDW-Token auth, and CORS-safe Worker proxy).
+ */
+export function artworkFetchUrl(url: string | null | undefined, size = 400): string | null {
   if (!url) return null;
   let u = url.trim();
   if (u.startsWith("//")) u = `https:${u}`;

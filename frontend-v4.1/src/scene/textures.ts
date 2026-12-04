@@ -17,7 +17,7 @@
  */
 
 import * as THREE from "three";
-import { coverUrl, formatDurationMs, type VinylDetail, type VinylSide } from "../api/client";
+import { artworkFetchUrl, formatDurationMs, type VinylDetail, type VinylSide } from "../api/client";
 
 // ---------------------------------------------------------------- constants
 export const RECORD_R = 1.524; // 12" vinyl
@@ -169,7 +169,7 @@ export async function uploadCoverToArraySlot(
   forceCache = false
 ): Promise<void> {
   let bitmap: ImageBitmap | null = null;
-  const proxied = coverUrl(rawUrl, size);
+  const proxied = artworkFetchUrl(rawUrl, size);
 
   if (proxied) {
     try {
@@ -226,7 +226,7 @@ export async function loadZeroRamTexture(
   size = 1024
 ): Promise<THREE.Texture | null> {
   let bitmap: ImageBitmap | null = null;
-  const proxied = coverUrl(rawUrl, size);
+  const proxied = artworkFetchUrl(rawUrl, size);
 
   if (proxied) {
     try {
