@@ -26,12 +26,8 @@ const STORAGE_KEY = "amdw.serverless.sharedCache.v1";
  * - Or opened with `?standalone=1` in the URL for instant testing
  */
 export function isStandaloneMode(): boolean {
-  try {
-    if ((import.meta as any)?.env?.VITE_STANDALONE === "true") {
-      return true;
-    }
-  } catch {
-    // ignore outside Vite
+  if (import.meta.env.VITE_STANDALONE === "true") {
+    return true;
   }
   if (typeof window !== "undefined") {
     try {
@@ -47,10 +43,8 @@ export function isStandaloneMode(): boolean {
 }
 
 export function loadSharedCacheConfig(): SharedCacheConfig {
-  const defaultWorkerUrl =
-    ((import.meta as any)?.env?.VITE_SHARED_CACHE_URL as string | undefined) || "";
-  const defaultToken =
-    ((import.meta as any)?.env?.VITE_SHARED_CACHE_TOKEN as string | undefined) || "";
+  const defaultWorkerUrl = import.meta.env.VITE_SHARED_CACHE_URL || "";
+  const defaultToken = import.meta.env.VITE_SHARED_CACHE_TOKEN || "";
   const defaultEnabled = Boolean(defaultWorkerUrl);
 
   if (typeof localStorage === "undefined") {

@@ -102,6 +102,18 @@ export async function handleServerlessApi(input: RequestInfo | URL, init?: Reque
     });
   }
 
+  if (path === "/api/v3/jobs/status" && method === "GET") {
+    return jsonResponse({
+      jobs: { running: false, pending: 0, completed: 0, failed: 0, current_target: null },
+      parquet: {
+        exists: serverlessDb.events.length > 0,
+        rows: serverlessDb.events.length,
+        exported_at: null,
+        size_bytes: 0,
+      },
+    });
+  }
+
   if (path === "/api/version" && method === "GET") {
     return jsonResponse({
       current_version: "4.1.0-serverless",
@@ -561,5 +573,32 @@ export function installServerlessTransport(): void {
   }
 
   (window as any).XMLHttpRequest = ServerlessXMLHttpRequest;
+
+  // Silence local backend WebSocket attempts (/ws/now-playing, /ws/bridge) in standalone mode
+  const NativeWS = window.WebSocket;
+  class ServerlessWebSocket {
+    static CONNECTING = 0;
+    static OPEN = 1;
+    static CLOSING = 2;
+    static CLOSED = 3;
+    readyState = 3;
+    onopen: ((ev: Event) => void) | null = null;
+    onmessage: ((ev: MessageEvent) => void) | null = null;
+    onerror: ((ev: Event) => void) | null = null;
+    onclose: ((ev: CloseEvent) => void) | null = null;
+
+    constructor(url: string | URL, protocols?: string | string[]) {
+      const s = String(url);
+      if (!s.includes("/ws/")) {
+        return new NativeWS(url, protocols) as any;
+      }
+      // Stay cleanly closed without triggering network errors in console
+    }
+    send(): void {}
+    close(): void {}
+    addEventListener(): void {}
+    removeEventListener(): void {}
+  }
+  (window as any).WebSocket = ServerlessWebSocket;
 }
 
