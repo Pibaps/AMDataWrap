@@ -1,12 +1,17 @@
 # AMDataWrap — Multi-Platform Music Analytics & 3D Vinyl Studio (V4.1)
 
-Application web locale **100 % privée et à 0 €** d'analyse, d'exploration musicologique et d'écoute vinyle 3D de vos historiques musicaux (**Apple Music**, **Spotify**, **YouTube Music**, **Deezer**, **TIDAL** & CSV personnalisés).
+> **🚀 Version Web 100 % sans backend (aucune installation requise, 0 €/mois)** :
+> **[Ouvrir AMDataWrap en ligne → https://pibaps.github.io/AMDataWrap/](https://pibaps.github.io/AMDataWrap/)**
+>
+> Tout s'exécute **100 % localement dans votre navigateur** (IndexedDB + `fflate`, zéro serveur, compatible cache partagé **Cloudflare R2** et lecture intégrale **YouTube Music**). Voir [docs/SERVERLESS_DEPLOY.md](docs/SERVERLESS_DEPLOY.md) pour auto-héberger gratuitement.
 
-L'interface principale actuelle est **V4.1 « Salon d'écoute » (`frontend-v4.1/`, port `5177`)**, adossée au backend unifié **FastAPI + SQLite WAL/FTS5 + DuckDB/Parquet (`backend/`, port `8000`)** et à l'extension navigateur optionnelle **AMDataWrap Bridge MV3 (`extensions/amdatawrap-bridge/`)**.
+Application web **100 % privée et à 0 €** d'analyse, d'exploration musicologique et d'écoute vinyle 3D de vos historiques musicaux (**Apple Music**, **Spotify**, **YouTube Music**, **Deezer**, **TIDAL** & CSV personnalisés).
+
+L'interface principale actuelle est **V4.1 « Salon d'écoute » (`frontend-v4.1/`, port `5177`)**, disponible à la fois en **version 100 % statique sans backend** (`npm run build:static`) et en version locale complète adossée au backend **FastAPI + SQLite WAL/FTS5 + DuckDB/Parquet (`backend/`, port `8000`)** + extension **AMDataWrap Bridge MV3 (`extensions/amdatawrap-bridge/`)**.
 
 ---
 
-## 1. Démarrage rapide & Services
+## 1. Démarrage rapide (Version locale avec Backend)
 
 ### A. Installation initiale (après git clone)
 
