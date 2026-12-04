@@ -148,6 +148,7 @@ export async function handleServerlessApi(input: RequestInfo | URL, init?: Reque
   // --- Demo Dataset ---
   if (path === "/api/demo/load" && method === "POST") {
     const profile = serverlessDb.loadDemoDataset();
+    await serverlessDb.persistNow();
     return jsonResponse({ ok: true, profile_id: profile.id, events: serverlessDb.events.length });
   }
 
@@ -166,6 +167,7 @@ export async function handleServerlessApi(input: RequestInfo | URL, init?: Reque
   if (path === "/api/v4/profiles" && method === "POST") {
     const body = await readJsonBody(init);
     const p = serverlessDb.createProfile(body.name || "Nouveau profil", body.kind || "standard", body.merged_profile_ids || []);
+    await serverlessDb.persistNow();
     return jsonResponse({ profile: p, profiles: buildProfileList() }, 201);
   }
 
@@ -189,26 +191,30 @@ export async function handleServerlessApi(input: RequestInfo | URL, init?: Reque
     const parsedBackup = await parseImportedFile(file, "backup");
     const p = serverlessDb.createProfile(file.name.replace(/\.json$/i, "") || "Backup");
     serverlessDb.activateProfile(p.id);
-    const { inserted } = serverlessDb.addImportedBatch({
+    const { inserted, skipped_duplicates } = serverlessDb.addImportedBatch({
       profileId: p.id,
       provider: "backup",
       filename: file.name,
       events: parsedBackup.events,
       tracks: parsedBackup.tracks,
+      lyricEvents: parsedBackup.lyricEvents,
     });
-    return jsonResponse({ ok: true, profile: p, inserted });
+    await serverlessDb.persistNow();
+    return jsonResponse({ ok: true, profile: p, inserted, inserted_events: inserted, skipped_duplicates });
   }
 
   const profileActivateMatch = path.match(/^\/api\/v4\/profiles\/(\d+)\/activate$/);
   if (profileActivateMatch && method === "POST") {
     const p = serverlessDb.activateProfile(Number(profileActivateMatch[1]));
     if (!p) return jsonResponse({ error: "Not found" }, 404);
+    await serverlessDb.persistNow();
     return jsonResponse({ ok: true, profile: p, profiles: buildProfileList() });
   }
 
   const sourceDelMatch = path.match(/^\/api\/v4\/profiles\/(\d+)\/sources\/(\d+)$/);
   if (sourceDelMatch && method === "DELETE") {
     const ok = serverlessDb.deleteSource(Number(sourceDelMatch[1]), Number(sourceDelMatch[2]));
+    if (ok) await serverlessDb.persistNow();
     return jsonResponse({ ok, profiles: buildProfileList() }, ok ? 200 : 404);
   }
 
@@ -217,11 +223,13 @@ export async function handleServerlessApi(input: RequestInfo | URL, init?: Reque
     const pid = Number(profileIdMatch[1]);
     if (method === "DELETE") {
       const ok = serverlessDb.deleteProfile(pid);
+      if (ok) await serverlessDb.persistNow();
       return jsonResponse({ ok, profiles: buildProfileList() }, ok ? 200 : 404);
     }
     if (method === "PATCH" || method === "PUT") {
       const body = await readJsonBody(init);
       const p = serverlessDb.renameProfile(pid, body.name || "");
+      if (p) await serverlessDb.persistNow();
       return jsonResponse({ ok: Boolean(p), profile: p, profiles: buildProfileList() });
     }
   }
@@ -253,7 +261,7 @@ export async function handleServerlessApi(input: RequestInfo | URL, init?: Reque
       serverlessDb.activateProfile(profile.id);
     }
 
-    const { source, inserted } = serverlessDb.addImportedBatch({
+    const { source, inserted, skipped_duplicates } = serverlessDb.addImportedBatch({
       profileId: profile.id,
       provider: parsedImport.provider,
       filename: file.name,
@@ -261,6 +269,17 @@ export async function handleServerlessApi(input: RequestInfo | URL, init?: Reque
       tracks: parsedImport.tracks,
       lyricEvents: parsedImport.lyricEvents,
     });
+    await serverlessDb.persistNow();
+
+    const platformLabels: Record<string, string> = {
+      apple_music: "Apple Music",
+      spotify: "Spotify",
+      deezer: "Deezer",
+      youtube_music: "YouTube Music",
+      tidal: "Tidal",
+      backup: "Sauvegarde AMDataWrap",
+    };
+    const detected_platform = platformLabels[parsedImport.provider] || parsedImport.provider;
 
     return jsonResponse({
       ok: true,
@@ -268,7 +287,10 @@ export async function handleServerlessApi(input: RequestInfo | URL, init?: Reque
       status: "completed",
       profile_id: profile.id,
       provider: parsedImport.provider,
+      detected_platform,
       inserted,
+      inserted_events: inserted,
+      skipped_duplicates,
       events_count: inserted,
     });
   }

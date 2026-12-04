@@ -159,7 +159,7 @@ export function makeAlbumKey(artist: string, album: string): string {
 }
 
 export class ServerlessDatabase {
-  private loaded = false;
+  private loadPromise: Promise<void> | null = null;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private state: PersistedSnapshot = {
     version: 1,
@@ -194,26 +194,45 @@ export class ServerlessDatabase {
   }
 
   async ensureLoaded(): Promise<void> {
-    if (this.loaded) return;
-    this.loaded = true;
-    const db = await this.openIdb();
-    if (!db) return;
-    await new Promise<void>((resolve) => {
-      try {
-        const tx = db.transaction(STORE_NAME, "readonly");
-        const store = tx.objectStore(STORE_NAME);
-        const req = store.get(SNAPSHOT_KEY);
-        req.onsuccess = () => {
-          if (req.result && typeof req.result === "object") {
-            this.state = { ...this.state, ...(req.result as PersistedSnapshot) };
-          }
+    if (this.loadPromise) return this.loadPromise;
+    this.loadPromise = (async () => {
+      const db = await this.openIdb();
+      if (!db) return;
+      await new Promise<void>((resolve) => {
+        try {
+          const tx = db.transaction(STORE_NAME, "readonly");
+          const store = tx.objectStore(STORE_NAME);
+          const req = store.get(SNAPSHOT_KEY);
+          req.onsuccess = () => {
+            if (req.result && typeof req.result === "object") {
+              this.state = { ...this.state, ...(req.result as PersistedSnapshot) };
+            }
+            resolve();
+          };
+          req.onerror = () => resolve();
+        } catch {
           resolve();
-        };
-        req.onerror = () => resolve();
-      } catch {
-        resolve();
-      }
-    });
+        }
+      });
+    })();
+    return this.loadPromise;
+  }
+
+  /** Simulates a cold page reload by clearing in-memory cache so next ensureLoaded() reads from IndexedDB. */
+  unloadMemoryCacheForTest(): void {
+    this.loadPromise = null;
+    this.state = {
+      version: 1,
+      nextProfileId: 1,
+      nextSourceId: 1,
+      nextEventId: 1,
+      profiles: [],
+      sources: [],
+      events: [],
+      lyricEvents: [],
+      tracks: {},
+      pressings: {},
+    };
   }
 
   async persistNow(): Promise<void> {
@@ -255,7 +274,7 @@ export class ServerlessDatabase {
       tracks: {},
       pressings: {},
     };
-    this.loaded = true;
+    this.loadPromise = Promise.resolve();
     await this.persistNow();
   }
 
@@ -367,26 +386,44 @@ export class ServerlessDatabase {
     events: Array<Omit<StoredPlayEvent, "id" | "profile_id" | "source_id" | "session_id">>;
     tracks?: Record<string, Partial<StoredTrackMeta>>;
     lyricEvents?: Array<Omit<StoredLyricEvent, "profile_id">>;
-  }): { source: StoredSource; inserted: number } {
+  }): { source: StoredSource; inserted: number; skipped_duplicates: number } {
+    const existingKeys = new Set<string>();
+    for (const e of this.state.events) {
+      if (e.profile_id === params.profileId) {
+        existingKeys.add(`${e.started_at_local}|${e.track_key}`);
+      }
+    }
+
+    const sorted = [...params.events].sort((a, b) =>
+      a.started_at_local.localeCompare(b.started_at_local)
+    );
+    const uniqueToInsert: Array<Omit<StoredPlayEvent, "id" | "profile_id" | "source_id" | "session_id">> = [];
+    let skipped_duplicates = 0;
+    for (const raw of sorted) {
+      const sig = `${raw.started_at_local}|${raw.track_key}`;
+      if (existingKeys.has(sig)) {
+        skipped_duplicates += 1;
+        continue;
+      }
+      existingKeys.add(sig);
+      uniqueToInsert.push(raw);
+    }
+
     const source: StoredSource = {
       id: this.state.nextSourceId++,
       profile_id: params.profileId,
       source_provider: params.provider,
       filename: params.filename,
-      events_count: params.events.length,
+      events_count: uniqueToInsert.length,
       imported_at: new Date().toISOString(),
     };
     this.state.sources.push(source);
 
-    // Sort chronologically to compute 30-min sessions
-    const sorted = [...params.events].sort((a, b) =>
-      a.started_at_local.localeCompare(b.started_at_local)
-    );
     let sessionId =
       this.state.events.reduce((max, e) => (e.session_id > max ? e.session_id : max), 0) + 1;
     let prevTs = 0;
 
-    for (const raw of sorted) {
+    for (const raw of uniqueToInsert) {
       const ts = Date.parse(raw.started_at_local) || 0;
       if (prevTs > 0 && ts - prevTs > 30 * 60 * 1000) {
         sessionId += 1;
@@ -445,7 +482,7 @@ export class ServerlessDatabase {
     }
 
     this.schedulePersist();
-    return { source, inserted: sorted.length };
+    return { source, inserted: uniqueToInsert.length, skipped_duplicates };
   }
 
   recordScrobble(input: {
