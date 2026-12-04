@@ -1907,7 +1907,11 @@ export function computeDetailDay(date: string, params: URLSearchParams): DayDeta
   };
 }
 
-export function computeVinylCrate(params: URLSearchParams): { total: number; items: VinylCrateAlbum[] } {
+export function computeVinylCrate(params: URLSearchParams): {
+  total: number;
+  albums: VinylCrateAlbum[];
+  items: VinylCrateAlbum[];
+} {
   const events = filterEvents(params);
   const albums = aggregateAlbums(events, params.get("metric") || "ms");
   const limit = Math.min(120, Math.max(1, Number(params.get("limit") || 48)));
@@ -1936,7 +1940,7 @@ export function computeVinylCrate(params: URLSearchParams): { total: number; ite
     };
   });
 
-  return { total: albums.length, items };
+  return { total: albums.length, albums: items, items };
 }
 
 export function computeVinylDetail(albumKey: string, params: URLSearchParams): VinylDetail {

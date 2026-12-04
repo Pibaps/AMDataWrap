@@ -726,8 +726,22 @@ export async function parseImportedFile(
   };
 
   if (lowerName.endsWith(".zip")) {
-    const entries = unzipSync(buf);
+    const entries = unzipSync(buf, {
+      filter: (info) => {
+        const low = info.name.toLowerCase();
+        if (low.includes("__macosx/") || low.endsWith("/")) return false;
+        return (
+          low.endsWith(".csv") ||
+          low.endsWith(".json") ||
+          low.endsWith(".xlsx") ||
+          low.endsWith(".html") ||
+          low.endsWith(".htm")
+        );
+      },
+    });
     for (const [entryName, entryBytes] of Object.entries(entries)) {
+      // Yield to browser paint loop between archive files so UI stays responsive
+      await new Promise((r) => setTimeout(r, 0));
       processEntry(entryName, entryBytes);
     }
   } else {
@@ -745,6 +759,57 @@ export async function parseImportedFile(
 }
 
 export async function previewImportedFile(file: File): Promise<ImportPreviewResult> {
+  // Fast zero-freeze preview for large ZIP archives (> 512 KB): inspect directory headers only!
+  if (file.name.toLowerCase().endsWith(".zip") && file.size > 512 * 1024) {
+    const buf = new Uint8Array(await file.arrayBuffer());
+    const filesFound: string[] = [];
+    let totalUncompressed = 0;
+    unzipSync(buf, {
+      filter: (info) => {
+        const low = info.name.toLowerCase();
+        if (!low.includes("__macosx/") && !low.endsWith("/")) {
+          if (
+            low.endsWith(".csv") ||
+            low.endsWith(".json") ||
+            low.endsWith(".xlsx") ||
+            low.endsWith(".html") ||
+            low.endsWith(".htm")
+          ) {
+            filesFound.push(info.name);
+            totalUncompressed += info.originalSize || 0;
+          }
+        }
+        return false; // never decompress during preview!
+      },
+    });
+
+    const joined = filesFound.join(" ").toLowerCase();
+    let detectedProvider = "apple_music";
+    if (joined.includes("streaming_history") || joined.includes("streaminghistory") || joined.includes("spotify")) {
+      detectedProvider = "spotify";
+    } else if (joined.includes("watch-history") || joined.includes("youtube")) {
+      detectedProvider = "youtube_music";
+    } else if (joined.includes("deezer") || joined.includes(".xlsx")) {
+      detectedProvider = "deezer";
+    } else if (joined.includes("tidal")) {
+      detectedProvider = "tidal";
+    }
+
+    const estimated = Math.max(1, Math.round(totalUncompressed / 320));
+    return {
+      detected_provider: detectedProvider,
+      confidence: filesFound.length > 0 ? 0.95 : 0.3,
+      filename: file.name,
+      size_bytes: file.size,
+      estimated_events: estimated,
+      files_found: filesFound.slice(0, 20),
+      warnings:
+        filesFound.length === 0
+          ? ["Aucun fichier CSV/JSON/XLSX reconnu dans cette archive ZIP."]
+          : [],
+    };
+  }
+
   const parsed = await parseImportedFile(file);
   const warnings: string[] = [];
   if (parsed.events.length === 0) {

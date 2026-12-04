@@ -37,6 +37,11 @@ export interface EnrichmentSnapshot {
   current_track: string | null;
   last_update: string | null;
   version: number;
+  r2_active?: boolean;
+  r2_hits?: number;
+  r2_writes?: number;
+  r2_misses?: number;
+  last_source?: "r2" | "itunes" | "local" | null;
 }
 
 export interface JobsStatusData {

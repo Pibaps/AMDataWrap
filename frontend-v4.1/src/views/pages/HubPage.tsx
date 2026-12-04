@@ -36,6 +36,7 @@ export const HubPage: React.FC<HubPageProps> = ({ onRefreshProfiles }) => {
   const [importStatus, setImportStatus] = useState<string | null>(null);
   const [importProgress, setImportProgress] = useState<{ percent: number; detail: string; status: "running" | "done" | "error" } | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [showCoversPrompt, setShowCoversPrompt] = useState(false);
 
   const [csvFile, setCsvFile] = useState<File | null>(null);
   const [csvPreview, setCsvPreview] = useState<any | null>(null);
@@ -287,6 +288,9 @@ export const HubPage: React.FC<HubPageProps> = ({ onRefreshProfiles }) => {
         setCsvPreview(null);
         invalidateApiCache();
         await onRefreshProfiles();
+        if (Number(data.inserted_events || 0) > 0) {
+          setShowCoversPrompt(true);
+        }
       }
     } catch (err: any) {
       stopPolling();
@@ -564,10 +568,10 @@ export const HubPage: React.FC<HubPageProps> = ({ onRefreshProfiles }) => {
                     />
                     <span className="font-medium text-ink truncate">
                       {enrichment.running
-                        ? "Enrichissement des pochettes & extraits en cours…"
+                        ? "Chargement des pochettes & infos en cours…"
                         : isDone
-                          ? "Catalogue enrichi"
-                          : "Enrichissement en pause"}
+                          ? "Pochettes & infos prêtes"
+                          : "Chargement des pochettes en pause"}
                     </span>
                   </div>
                   <div className="flex items-center gap-2 shrink-0">
@@ -580,10 +584,10 @@ export const HubPage: React.FC<HubPageProps> = ({ onRefreshProfiles }) => {
                         onClick={toggleEnrichment}
                         disabled={enrichmentBusy}
                         className="btn text-[11px] py-1 px-2"
-                        title={enrichment.running ? "Mettre en pause" : "Reprendre"}
+                        title={enrichment.running ? "Mettre en pause" : "Charger les pochettes"}
                       >
                         {enrichment.running ? <Pause className="w-3 h-3" /> : <Play className="w-3 h-3" />}
-                        {enrichment.running ? "Pause" : "Reprendre"}
+                        {enrichment.running ? "Pause" : "Charger"}
                       </button>
                     )}
                   </div>
@@ -604,9 +608,67 @@ export const HubPage: React.FC<HubPageProps> = ({ onRefreshProfiles }) => {
                     {formatInt(enrichment.with_artwork ?? enrichment.enriched ?? 0)} pochettes
                   </span>
                 </div>
+                <div
+                  data-testid="r2-visibility-badge"
+                  className="flex items-center justify-between gap-2 pt-1 border-t border-line/60 text-[11px]"
+                >
+                  <span className={enrichment.r2_active ? "text-moss font-medium" : "text-ink-3"}>
+                    {enrichment.r2_active
+                      ? `Cloudflare R2 actif · ${formatInt(enrichment.r2_hits ?? 0)} depuis R2 · ${formatInt(enrichment.r2_writes ?? 0)} partagées`
+                      : "Mode direct (Cloudflare R2 inactif — configurable via « Cache partagé »)"}
+                  </span>
+                  {enrichment.last_source && (
+                    <span className="px-1.5 py-0.5 rounded bg-bg-3 text-[10px] uppercase tracking-wider text-ink-2">
+                      Source : {enrichment.last_source === "r2" ? "Cloudflare R2" : enrichment.last_source}
+                    </span>
+                  )}
+                </div>
               </div>
             );
           })()}
+
+          {showCoversPrompt && (
+            <div
+              role="dialog"
+              aria-modal="true"
+              className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm p-4"
+            >
+              <div className="w-full max-w-md rounded-xl bg-bg-2 border border-line-2 p-5 shadow-2xl space-y-3">
+                <h3 className="font-display text-lg text-ink">
+                  Vos écoutes sont prêtes ! Charger les pochettes des albums ?
+                </h3>
+                <p className="text-xs text-ink-2 leading-relaxed">
+                  Pour afficher vos pochettes HD dans le bac à vinyles 3D, les années de sortie et les extraits audio,
+                  lancez la récupération automatique des infos d&apos;albums.
+                  {enrichment?.r2_active
+                    ? " Votre cache partagé Cloudflare R2 est actif : les pochettes déjà connues se chargeront instantanément."
+                    : " Astuce : activez « Cache partagé » en bas à droite pour accélérer via Cloudflare R2."}
+                </p>
+                <div className="flex items-center justify-end gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowCoversPrompt(false)}
+                    className="btn text-xs"
+                  >
+                    Plus tard
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      setShowCoversPrompt(false);
+                      if (!enrichment?.running) {
+                        await toggleEnrichment();
+                      }
+                    }}
+                    className="btn btn-primary text-xs"
+                  >
+                    <Play className="w-3.5 h-3.5" />
+                    Charger les pochettes maintenant
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </Section>
 
         <Section

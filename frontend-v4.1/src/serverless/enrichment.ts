@@ -103,6 +103,10 @@ class BrowserEnrichmentEngine {
     this.snapshot.enriched = all.filter((t) => t.enriched).length;
     this.snapshot.not_found = all.filter((t) => t.not_found).length;
     this.snapshot.completed = this.snapshot.enriched + this.snapshot.not_found;
+    this.snapshot.r2_active = sharedCacheClient.isActive();
+    this.snapshot.r2_hits = this.snapshot.r2_hits ?? 0;
+    this.snapshot.r2_writes = this.snapshot.r2_writes ?? 0;
+    this.snapshot.r2_misses = this.snapshot.r2_misses ?? 0;
     return { ...this.snapshot };
   }
 
@@ -132,6 +136,8 @@ class BrowserEnrichmentEngine {
 
   async enrichSingleTrack(track: StoredTrackMeta, signal?: AbortSignal): Promise<boolean> {
     const cacheKey = await sharedCacheClient.trackAssetKey(track.artist_name, track.song_name);
+    const r2Active = sharedCacheClient.isActive();
+    this.snapshot.r2_active = r2Active;
     const cached = await sharedCacheClient.getJson<Record<string, any>>("tracks", cacheKey);
     if (cached && (cached.artwork_url || cached.preview_url || cached.release_year || cached.video_id)) {
       if (cached.artwork_url) track.artwork_url = String(cached.artwork_url);
@@ -144,7 +150,12 @@ class BrowserEnrichmentEngine {
       if (cached.musical_key && !track.musical_key) track.musical_key = String(cached.musical_key);
       track.enriched = true;
       track.not_found = false;
+      this.snapshot.r2_hits = (this.snapshot.r2_hits ?? 0) + 1;
+      this.snapshot.last_source = "r2";
       return true;
+    }
+    if (r2Active) {
+      this.snapshot.r2_misses = (this.snapshot.r2_misses ?? 0) + 1;
     }
 
     const term = `${track.artist_name} ${track.song_name}`.trim();
@@ -174,16 +185,26 @@ class BrowserEnrichmentEngine {
       if (durationMs) track.duration_ms = durationMs;
       track.enriched = true;
       track.not_found = false;
+      this.snapshot.last_source = "itunes";
 
-      void sharedCacheClient.putJson("tracks", cacheKey, {
-        artwork_url: track.artwork_url,
-        preview_url: track.preview_url,
-        video_id: track.youtube_video_id || undefined,
-        release_year: track.release_year,
-        genre: track.genre,
-        duration_ms: track.duration_ms,
-        source: "itunes-browser",
-      });
+      if (r2Active) {
+        void sharedCacheClient
+          .putJson("tracks", cacheKey, {
+            artwork_url: track.artwork_url,
+            preview_url: track.preview_url,
+            video_id: track.youtube_video_id || undefined,
+            release_year: track.release_year,
+            genre: track.genre,
+            duration_ms: track.duration_ms,
+            source: "itunes-browser",
+          })
+          .then((ok) => {
+            if (ok) {
+              this.snapshot.r2_writes = (this.snapshot.r2_writes ?? 0) + 1;
+              this.emit();
+            }
+          });
+      }
 
       return true;
     } catch {

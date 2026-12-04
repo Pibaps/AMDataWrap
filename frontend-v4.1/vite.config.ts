@@ -13,6 +13,11 @@ export default defineConfig({
         manualChunks: {
           three: ["three", "gsap"],
           react: ["react", "react-dom", "zustand"],
+          serverless: [
+            "./src/serverless/analytics.ts",
+            "./src/serverless/importers.ts",
+            "./src/serverless/enrichment.ts",
+          ],
         },
       },
     },

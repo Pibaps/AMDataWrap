@@ -23,6 +23,7 @@ describe("Serverless 3D Vinyl Studio, Pressing Enrichment & Groove Geometry", ()
     const crateRes = await handleServerlessApi("/api/v4/vinyl/crate?limit=20");
     expect(crateRes.status).toBe(200);
     const crate = await crateRes.json();
+    expect(crate.albums.length).toBeGreaterThanOrEqual(5);
     expect(crate.items.length).toBeGreaterThanOrEqual(5);
 
     const first = crate.items[0];
