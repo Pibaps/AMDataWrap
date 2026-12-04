@@ -587,12 +587,17 @@ export class ServerlessDatabase {
         lng: 2.3522,
         bpm: 116,
         key: "F# minor",
+        artwork_url: "https://coverartarchive.org/release-group/a05f0b3c-6d3c-4d23-8900-467067537d6b/front-500",
+        label: "Columbia",
+        catalog: "88883716861",
+        disc_count: 2,
+        vinyl_color: "#141414",
         songs: [
-          ["Give Life Back to Music", 275000],
-          ["Instant Crush", 337000],
-          ["Get Lucky", 369000],
-          ["Touch", 498000],
-          ["Contact", 381000],
+          ["Give Life Back to Music", 275000, "IluRBvnYMoY"],
+          ["Instant Crush", 337000, "a5uQMwRMHcs"],
+          ["Get Lucky", 369000, "5NV6Rdv1a3I"],
+          ["Touch", 498000, "0Gkhol2Q1og"],
+          ["Contact", 381000, "JIOCc0tfoqA"],
         ],
       },
       {
@@ -607,11 +612,16 @@ export class ServerlessDatabase {
         lng: -0.1278,
         bpm: 120,
         key: "E minor",
+        artwork_url: "https://coverartarchive.org/release-group/f5093c06-23e3-404f-aeaa-40f72885ee3a/front-500",
+        label: "Harvest",
+        catalog: "SHVL 804",
+        disc_count: 1,
+        vinyl_color: "#141414",
         songs: [
-          ["Breathe (In the Air)", 163000],
-          ["Time", 413000],
-          ["Money", 382000],
-          ["Us and Them", 469000],
+          ["Breathe (In the Air)", 163000, "mrojrDCI02k"],
+          ["Time", 413000, "JwYX52BP2Sk"],
+          ["Money", 382000, "-0kcet4aPpQ"],
+          ["Us and Them", 469000, "nDbeqj-1XOo"],
         ],
       },
       {
@@ -626,11 +636,16 @@ export class ServerlessDatabase {
         lng: -118.2201,
         bpm: 94,
         key: "C minor",
+        artwork_url: "https://coverartarchive.org/release-group/552a4068-1565-434e-a502-6c7a820a3030/front-500",
+        label: "Top Dawg / Interscope",
+        catalog: "B0017534-01",
+        disc_count: 2,
+        vinyl_color: "#b8452a",
         songs: [
-          ["Bitch, Don't Kill My Vibe", 310000],
-          ["Money Trees", 386000],
-          ["Swimming Pools (Drank)", 313000],
-          ["m.A.A.d city", 350000],
+          ["Bitch, Don't Kill My Vibe", 310000, "GF8aaTu2kg0"],
+          ["Money Trees", 386000, "smqhSl0u_sI"],
+          ["Swimming Pools (Drank)", 313000, "B5YNiCfWC3A"],
+          ["m.A.A.d city", 350000, "10yrPDf92hY"],
         ],
       },
       {
@@ -645,11 +660,16 @@ export class ServerlessDatabase {
         lng: 4.3517,
         bpm: 124,
         key: "A minor",
+        artwork_url: "https://coverartarchive.org/release-group/1b842e9e-68d5-4510-9c74-96025f6d1332/front-500",
+        label: "Mosaert",
+        catalog: "374 887-6",
+        disc_count: 2,
+        vinyl_color: "#c9963b",
         songs: [
-          ["Ta fête", 176000],
-          ["Papaoutai", 232000],
-          ["Formidable", 213000],
-          ["Tous les mêmes", 213000],
+          ["Ta fête", 176000, "ublchJYzhao"],
+          ["Papaoutai", 232000, "oiKj0Z_Xnjc"],
+          ["Formidable", 213000, "S_xH7noaqTA"],
+          ["Tous les mêmes", 213000, "CAMWdvo71ls"],
         ],
       },
       {
@@ -664,10 +684,15 @@ export class ServerlessDatabase {
         lng: -74.006,
         bpm: 136,
         key: "D minor",
+        artwork_url: "https://coverartarchive.org/release-group/8e2a1373-2991-334c-9896-1193b5211622/front-500",
+        label: "Columbia",
+        catalog: "CL 1355",
+        disc_count: 1,
+        vinyl_color: "#1e3a5f",
         songs: [
-          ["So What", 562000],
-          ["Freddie Freeloader", 589000],
-          ["Blue in Green", 337000],
+          ["So What", 562000, "ylXk1LBvIqU"],
+          ["Freddie Freeloader", 589000, "RPfFhfSuUZ4"],
+          ["Blue in Green", 337000, "TLDflhhdPCg"],
         ],
       },
       {
@@ -682,11 +707,16 @@ export class ServerlessDatabase {
         lng: 115.8605,
         bpm: 125,
         key: "G major",
+        artwork_url: "https://coverartarchive.org/release-group/72c74264-15b2-4e54-8369-82a7a5c5371c/front-500",
+        label: "Modular / Interscope",
+        catalog: "B0023338-01",
+        disc_count: 2,
+        vinyl_color: "#5b2a4a",
         songs: [
-          ["Let It Happen", 467000],
-          ["The Less I Know The Better", 216000],
-          ["Eventually", 319000],
-          ["New Person, Same Old Mistakes", 363000],
+          ["Let It Happen", 467000, "pFptt7Cargc"],
+          ["The Less I Know The Better", 216000, "2SUwOgmvzK4"],
+          ["Eventually", 319000, "GHe8SrK6WWc"],
+          ["New Person, Same Old Mistakes", 363000, "_9bw_TBtt4g"],
         ],
       },
     ] as const;
@@ -695,6 +725,22 @@ export class ServerlessDatabase {
     const containers = ["Album", "Library", "Playlist", "Radio"];
     const events: Array<Omit<StoredPlayEvent, "id" | "profile_id" | "source_id" | "session_id">> = [];
     const tracks: Record<string, Partial<StoredTrackMeta>> = {};
+
+    // Preload real vinyl pressing metadata for every demo album
+    for (const entry of catalog) {
+      const aKey = makeAlbumKey(entry.artist, entry.album);
+      this.state.pressings[aKey] = {
+        album_key: aKey,
+        label_name: entry.label,
+        catalog_number: entry.catalog,
+        country: entry.country_iso,
+        disc_count: entry.disc_count,
+        vinyl_color_hex: entry.vinyl_color,
+        has_real_pressing: true,
+        back_cover_url: null,
+        medium_label_url: null,
+      };
+    }
 
     // Deterministic pseudo-random generator for reproducible demo data
     let seed = 421337;
@@ -714,9 +760,10 @@ export class ServerlessDatabase {
 
       for (let p = 0; p < playsToday; p++) {
         const entry = catalog[Math.floor(rand() * catalog.length)];
-        const songPair = entry.songs[Math.floor(rand() * entry.songs.length)];
-        const songName = songPair[0];
-        const mediaMs = songPair[1];
+        const songTriple = entry.songs[Math.floor(rand() * entry.songs.length)];
+        const songName = songTriple[0];
+        const mediaMs = songTriple[1];
+        const videoId = songTriple[2];
         const isSkip = rand() < 0.14;
         const playMs = isSkip ? Math.floor(8000 + rand() * 18000) : Math.floor(mediaMs * (0.88 + rand() * 0.12));
 
@@ -740,6 +787,8 @@ export class ServerlessDatabase {
         const trackKey = makeTrackKey(entry.artist, songName, entry.album);
 
         tracks[trackKey] = {
+          artwork_url: entry.artwork_url,
+          youtube_video_id: videoId,
           bpm: entry.bpm,
           musical_key: entry.key,
           country_iso: entry.country_iso,
@@ -747,6 +796,7 @@ export class ServerlessDatabase {
           city: entry.city,
           lat: entry.lat,
           lng: entry.lng,
+          enriched: true,
         };
 
         events.push({
