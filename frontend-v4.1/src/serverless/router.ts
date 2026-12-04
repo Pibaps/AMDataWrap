@@ -146,7 +146,7 @@ export async function handleServerlessApi(input: RequestInfo | URL, init?: Reque
   }
 
   // --- Demo Dataset ---
-  if (path === "/api/demo/load" && method === "POST") {
+  if ((path === "/api/demo/load" || path === "/api/v4/demo/load") && method === "POST") {
     const profile = serverlessDb.loadDemoDataset();
     await serverlessDb.persistNow();
     return jsonResponse({ ok: true, profile_id: profile.id, events: serverlessDb.events.length });
