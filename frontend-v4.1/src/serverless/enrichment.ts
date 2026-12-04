@@ -196,6 +196,17 @@ class BrowserEnrichmentEngine {
       track.not_found = false;
       this.snapshot.last_source = "itunes";
 
+      // Propagate artwork & release_year to sibling tracks of the same album immediately
+      if (artwork && track.album_group_key) {
+        for (const sib of Object.values(serverlessDb.tracks)) {
+          if (sib.album_group_key === track.album_group_key) {
+            if (!sib.artwork_url) sib.artwork_url = artwork;
+            if (!sib.release_year && year) sib.release_year = year;
+            if (sib.genre === "Unknown" && genre) sib.genre = genre;
+          }
+        }
+      }
+
       if (r2Active) {
         void sharedCacheClient
           .putJson("tracks", cacheKey, {
@@ -231,14 +242,35 @@ class BrowserEnrichmentEngine {
 
     const signal = this.abortController.signal;
     void (async () => {
-      // Prioritize most-played tracks first so top albums & 3D vinyl crate get covers immediately
+      // Smart priority queue:
+      // 1. One representative track per top album (fills 3D vinyl crate & Top Albums/Artists in seconds!)
+      // 2. Remaining tracks sorted by play count descending
       const playCounts = new Map<string, number>();
+      const albumPlays = new Map<string, number>();
       for (const e of serverlessDb.events) {
         playCounts.set(e.track_key, (playCounts.get(e.track_key) || 0) + 1);
+        albumPlays.set(e.album_group_key, (albumPlays.get(e.album_group_key) || 0) + 1);
       }
-      const queue = Object.values(serverlessDb.tracks)
+
+      const pending = Object.values(serverlessDb.tracks)
         .filter((t) => !t.enriched && !t.not_found)
         .sort((a, b) => (playCounts.get(b.track_key) || 0) - (playCounts.get(a.track_key) || 0));
+
+      const seenAlbums = new Set<string>();
+      const topAlbumReps: StoredTrackMeta[] = [];
+      const rest: StoredTrackMeta[] = [];
+      for (const t of pending) {
+        if (t.album_group_key && !seenAlbums.has(t.album_group_key) && topAlbumReps.length < 40) {
+          seenAlbums.add(t.album_group_key);
+          topAlbumReps.push(t);
+        } else {
+          rest.push(t);
+        }
+      }
+      topAlbumReps.sort(
+        (a, b) => (albumPlays.get(b.album_group_key) || 0) - (albumPlays.get(a.album_group_key) || 0)
+      );
+      const queue = [...topAlbumReps, ...rest];
 
       let consecutiveErrors = 0;
       for (const track of queue) {
@@ -251,10 +283,10 @@ class BrowserEnrichmentEngine {
 
         if (this.snapshot.last_source === "r2") {
           consecutiveErrors = 0;
-          await new Promise((r) => setTimeout(r, 25)); // R2 cache hits are near-instant
+          await new Promise((r) => setTimeout(r, 20)); // R2 cache hits are near-instant
         } else if (ok) {
           consecutiveErrors = 0;
-          await new Promise((r) => setTimeout(r, 1200)); // Respect iTunes ~20 req/min public limit
+          await new Promise((r) => setTimeout(r, 1100)); // Respect iTunes ~20 req/min public limit
         } else {
           consecutiveErrors += 1;
           const backoffMs = Math.min(15_000, 1500 * Math.pow(2, Math.min(4, consecutiveErrors - 1)));
