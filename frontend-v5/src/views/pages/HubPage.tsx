@@ -25,6 +25,7 @@ export interface HubPageProps {
 export const HubPage: React.FC<HubPageProps> = ({ onRefreshProfiles }) => {
   const profiles = useV4Store((s) => s.profiles);
   const activeProfileId = useV4Store((s) => s.activeProfileId);
+  const setActiveTab = useV4Store((s) => s.setActiveTab);
   const capabilities = useV4Store((s) => s.capabilities);
   const extensionConnected = useV4Store((s) => s.extensionConnected);
   const extensionPlatforms = useV4Store((s) => s.extensionPlatforms);
@@ -289,7 +290,13 @@ export const HubPage: React.FC<HubPageProps> = ({ onRefreshProfiles }) => {
         invalidateApiCache();
         await onRefreshProfiles();
         if (Number(data.inserted_events || 0) > 0) {
-          setShowCoversPrompt(true);
+          // Auto-start metadata enrichment immediately (covers, real albums, genres)
+          apiPost<EnrichmentSnapshot>("/api/enrichment/start")
+            .then((next) => {
+              setEnrichment(next);
+              if (next.running) connectEnrichmentStream();
+            })
+            .catch(() => {});
         }
       }
     } catch (err: any) {
@@ -351,7 +358,7 @@ export const HubPage: React.FC<HubPageProps> = ({ onRefreshProfiles }) => {
               <option value="auto">Détection automatique</option>
               <option value="apple_music">Apple Music (.zip / .csv)</option>
               <option value="spotify">Spotify (.zip / .json)</option>
-              <option value="youtube_music">YouTube Music (.json)</option>
+              <option value="youtube_music">YouTube Music (.zip / .json / .html)</option>
               <option value="deezer">Deezer (.xlsx)</option>
               <option value="tidal">TIDAL / CSV personnalisé (.csv)</option>
             </select>
@@ -393,24 +400,63 @@ export const HubPage: React.FC<HubPageProps> = ({ onRefreshProfiles }) => {
         </label>
 
         {importProgress && (
-          <div className="mt-4 p-3.5 rounded bg-bg-3 border border-line-2 space-y-2" role="status" aria-live="polite">
-            <div className="flex items-center justify-between gap-3 text-xs">
-              <span className={importProgress.status === "error" ? "text-ember font-medium break-words min-w-0" : "text-ink break-words min-w-0"}>
-                {importProgress.detail}
-              </span>
-              <span className={`num font-semibold shrink-0 ${importProgress.status === "error" ? "text-ember" : importProgress.status === "done" ? "text-moss" : "text-amber"}`}>
-                {importProgress.percent} %
-              </span>
+          importProgress.status === "done" ? (
+            <div
+              className="mt-4 p-4 rounded bg-moss/10 border border-moss/40 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+              role="status"
+              aria-live="polite"
+            >
+              <div className="flex items-start gap-3 min-w-0">
+                <span className="w-7 h-7 rounded-full bg-moss/20 text-moss flex items-center justify-center shrink-0 mt-0.5">
+                  <Check className="w-4 h-4" />
+                </span>
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-moss uppercase tracking-wider">Import terminé</p>
+                  <p className="text-xs text-ink mt-0.5 break-words">{importProgress.detail}</p>
+                  {enrichment?.running && (
+                    <p className="text-[11px] text-amber mt-1">
+                      Enrichissement automatique en cours (albums, genres, pochettes)…
+                    </p>
+                  )}
+                </div>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setActiveTab("overview")}
+                  className="btn btn-primary text-xs h-8 px-3"
+                >
+                  Voir mes statistiques
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setImportProgress(null)}
+                  className="btn text-xs h-8 px-2.5"
+                >
+                  Fermer
+                </button>
+              </div>
             </div>
-            <div className="h-2 w-full bg-bg-4 rounded-full overflow-hidden">
-              <div
-                className={`h-full rounded-full transition-all duration-200 ${
-                  importProgress.status === "error" ? "bg-ember" : importProgress.status === "done" ? "bg-moss" : "bg-amber"
-                }`}
-                style={{ width: `${Math.max(2, importProgress.percent)}%` }}
-              />
+          ) : (
+            <div className="mt-4 p-3.5 rounded bg-bg-3 border border-line-2 space-y-2" role="status" aria-live="polite">
+              <div className="flex items-center justify-between gap-3 text-xs">
+                <span className={importProgress.status === "error" ? "text-ember font-medium break-words min-w-0" : "text-ink break-words min-w-0"}>
+                  {importProgress.detail}
+                </span>
+                <span className={`num font-semibold shrink-0 ${importProgress.status === "error" ? "text-ember" : "text-amber"}`}>
+                  {importProgress.status === "error" ? "Erreur" : `${importProgress.percent} %`}
+                </span>
+              </div>
+              <div className="h-2 w-full bg-bg-4 rounded-full overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all duration-200 ${
+                    importProgress.status === "error" ? "bg-ember" : "bg-amber animate-pulse"
+                  }`}
+                  style={{ width: `${Math.max(2, importProgress.percent)}%` }}
+                />
+              </div>
             </div>
-          </div>
+          )
         )}
         {!importProgress && importStatus && <p className="mt-3 text-xs num text-amber">{importStatus}</p>}
 

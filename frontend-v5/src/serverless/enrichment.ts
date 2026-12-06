@@ -12,7 +12,7 @@
  */
 
 import type { EnrichmentSnapshot } from "../api/types";
-import { cleanGroupKey, serverlessDb, type StoredTrackMeta, type StoredVinylPressing } from "./db";
+import { cleanGroupKey, makeAlbumKey, serverlessDb, type StoredTrackMeta, type StoredVinylPressing } from "./db";
 import { sharedCacheClient } from "./sharedCache";
 
 /** Exact port of backend/app/normalize.py:similarity_score for strict artwork matching. */
@@ -191,6 +191,16 @@ class BrowserEnrichmentEngine {
     return count;
   }
 
+  private applyTrackAlbum(track: StoredTrackMeta, albumName: string | null | undefined): void {
+    const clean = (albumName || "").trim();
+    if (!clean || clean.toLowerCase() === "single / inconnu") return;
+    const cur = (track.album_name || "").trim();
+    if (!cur || cur.toLowerCase() === "single / inconnu" || cur === track.song_name) {
+      track.album_name = clean;
+      track.album_group_key = makeAlbumKey(track.artist_name, clean);
+    }
+  }
+
   async enrichSingleTrack(track: StoredTrackMeta, signal?: AbortSignal): Promise<boolean> {
     const cacheKey = await sharedCacheClient.trackAssetKey(track.artist_name, track.song_name);
     const r2Active = sharedCacheClient.isActive();
@@ -202,6 +212,7 @@ class BrowserEnrichmentEngine {
       if (cached.video_id && !track.youtube_video_id) track.youtube_video_id = String(cached.video_id);
       if (cached.release_year) track.release_year = Number(cached.release_year);
       if (cached.genre && track.genre === "Unknown") track.genre = String(cached.genre);
+      if (cached.album_name) this.applyTrackAlbum(track, String(cached.album_name));
       if (cached.duration_ms && !track.duration_ms) track.duration_ms = Number(cached.duration_ms);
       if (cached.bpm && !track.bpm) track.bpm = Number(cached.bpm);
       if (cached.musical_key && !track.musical_key) track.musical_key = String(cached.musical_key);
@@ -218,12 +229,17 @@ class BrowserEnrichmentEngine {
     const cleanArtist = (track.artist_name || "").trim();
     const cleanSong = (track.song_name || "").trim();
     const cleanAlbum = (track.album_name || "").trim();
-    const hasRealAlbum = Boolean(cleanAlbum && cleanAlbum.toLowerCase() !== "single / inconnu");
+    const hasRealAlbum = Boolean(
+      cleanAlbum &&
+        cleanAlbum.toLowerCase() !== "single / inconnu" &&
+        cleanAlbum.toLowerCase() !== cleanSong.toLowerCase()
+    );
 
     let artwork: string | null = null;
     let preview: string | null = null;
     let year: number | null = null;
     let genre: string | null = null;
+    let albumName: string | null = null;
     let durationMs: number | null = null;
     let verifiedAlbumMatch = false;
 
@@ -245,6 +261,7 @@ class BrowserEnrichmentEngine {
             preview = typeof hit.previewUrl === "string" ? hit.previewUrl : null;
             year = typeof hit.releaseDate === "string" ? Number(hit.releaseDate.slice(0, 4)) || null : null;
             genre = typeof hit.primaryGenreName === "string" ? hit.primaryGenreName : null;
+            albumName = typeof hit.collectionName === "string" ? hit.collectionName : null;
             durationMs = typeof hit.trackTimeMillis === "number" ? hit.trackTimeMillis : null;
             if (artwork) verifiedAlbumMatch = true;
           }
@@ -291,6 +308,7 @@ class BrowserEnrichmentEngine {
             preview = typeof bestHit.previewUrl === "string" ? bestHit.previewUrl : null;
             year = typeof bestHit.releaseDate === "string" ? Number(bestHit.releaseDate.slice(0, 4)) || null : null;
             genre = typeof bestHit.primaryGenreName === "string" ? bestHit.primaryGenreName : null;
+            albumName = typeof bestHit.collectionName === "string" ? bestHit.collectionName : null;
             durationMs = typeof bestHit.trackTimeMillis === "number" ? bestHit.trackTimeMillis : null;
             verifiedAlbumMatch = hasRealAlbum && bestAlbumSim >= 0.6;
           }
@@ -317,6 +335,7 @@ class BrowserEnrichmentEngine {
             preview = wData.preview_url || null;
             year = wData.release_year || null;
             genre = wData.genre || null;
+            albumName = wData.album_name || wData.collection_name || null;
             durationMs = wData.duration_ms || null;
           }
         }
@@ -357,6 +376,7 @@ class BrowserEnrichmentEngine {
     if (preview) track.preview_url = preview;
     if (year && !track.release_year) track.release_year = year;
     if (genre && track.genre === "Unknown") track.genre = genre;
+    if (albumName) this.applyTrackAlbum(track, albumName);
     if (durationMs) track.duration_ms = durationMs;
     track.enriched = true;
     track.not_found = false;
@@ -381,6 +401,7 @@ class BrowserEnrichmentEngine {
           video_id: track.youtube_video_id || undefined,
           release_year: track.release_year,
           genre: track.genre,
+          album_name: track.album_name || undefined,
           duration_ms: track.duration_ms,
           source: "itunes-browser",
         })
@@ -470,6 +491,119 @@ class BrowserEnrichmentEngine {
       }
       await new Promise((r) => setTimeout(r, 250));
     }
+    serverlessDb.schedulePersist();
+  }
+
+  /** Stage 1.5 Turbo: Artist-catalog iTunes sweep (1 request = up to 200 songs with real album, genre & HD cover!). */
+  private async runArtistCatalogSweep(
+    allTracks: StoredTrackMeta[],
+    playCounts: Map<string, number>,
+    signal: AbortSignal
+  ): Promise<void> {
+    const artistGroups = new Map<string, { name: string; plays: number; tracks: StoredTrackMeta[] }>();
+    for (const t of allTracks) {
+      if (!t.artist_group_key || t.artist_name === "Artiste inconnu" || t.artist_name === "YouTube Music") continue;
+      const needsAlbum = !t.album_name || t.album_name === t.song_name;
+      const needsGenre = !t.genre || t.genre === "Unknown";
+      const needsArt = !t.artwork_url;
+      if (!needsAlbum && !needsGenre && !needsArt) continue;
+      const cur = artistGroups.get(t.artist_group_key) || { name: t.artist_name, plays: 0, tracks: [] };
+      cur.plays += playCounts.get(t.track_key) || 1;
+      cur.tracks.push(t);
+      artistGroups.set(t.artist_group_key, cur);
+    }
+
+    const topArtists = Array.from(artistGroups.values())
+      .filter((a) => a.tracks.length >= 2)
+      .sort((a, b) => b.plays - a.plays)
+      .slice(0, 80);
+
+    if (topArtists.length === 0) return;
+
+    let idx = 0;
+    const CONCURRENCY = 6;
+    const worker = async () => {
+      while (this.running && !signal.aborted && idx < topArtists.length) {
+        const artist = topArtists[idx++];
+        this.snapshot.current_track = `Catalogue artiste : ${artist.name} (${idx}/${topArtists.length})…`;
+        this.emit();
+        try {
+          const res = await this.nativeFetch(
+            `https://itunes.apple.com/search?term=${encodeURIComponent(artist.name)}&media=music&entity=song&limit=200`,
+            { signal }
+          );
+          if (res.ok) {
+            const data = await res.json();
+            const results: any[] = Array.isArray(data?.results) ? data.results : [];
+            const matchedArtistResults = results.filter(
+              (item) => similarityScore(artist.name, item.artistName) >= 0.5
+            );
+            if (matchedArtistResults.length > 0) {
+              // Compute dominant genre for this artist
+              const genreCounts = new Map<string, number>();
+              for (const item of matchedArtistResults) {
+                const g = typeof item.primaryGenreName === "string" ? item.primaryGenreName.trim() : "";
+                if (g) genreCounts.set(g, (genreCounts.get(g) || 0) + 1);
+              }
+              let dominantGenre: string | null = null;
+              let bestGenreCount = 0;
+              for (const [g, c] of genreCounts.entries()) {
+                if (c > bestGenreCount) {
+                  bestGenreCount = c;
+                  dominantGenre = g;
+                }
+              }
+
+              // Match each track of this artist against the 200-song catalog
+              for (const tr of artist.tracks) {
+                let bestHit: any = null;
+                let bestSim = 0;
+                for (const item of matchedArtistResults) {
+                  const s = similarityScore(tr.song_name, item.trackName);
+                  if (s >= 0.72 && s > bestSim) {
+                    bestSim = s;
+                    bestHit = item;
+                  }
+                }
+                if (bestHit) {
+                  const art =
+                    typeof bestHit.artworkUrl100 === "string"
+                      ? bestHit.artworkUrl100.replace("100x100bb", "600x600bb")
+                      : null;
+                  const prev = typeof bestHit.previewUrl === "string" ? bestHit.previewUrl : null;
+                  const yr =
+                    typeof bestHit.releaseDate === "string"
+                      ? Number(bestHit.releaseDate.slice(0, 4)) || null
+                      : null;
+                  const gn = typeof bestHit.primaryGenreName === "string" ? bestHit.primaryGenreName : dominantGenre;
+                  const alb = typeof bestHit.collectionName === "string" ? bestHit.collectionName : null;
+                  const dur = typeof bestHit.trackTimeMillis === "number" ? bestHit.trackTimeMillis : null;
+
+                  if (art && !tr.artwork_url) tr.artwork_url = art;
+                  if (prev && !tr.preview_url) tr.preview_url = prev;
+                  if (yr && !tr.release_year) tr.release_year = yr;
+                  if (gn && tr.genre === "Unknown") tr.genre = gn;
+                  if (alb) this.applyTrackAlbum(tr, alb);
+                  if (dur && !tr.duration_ms) tr.duration_ms = dur;
+                  tr.enriched = true;
+                  tr.not_found = false;
+                } else if (dominantGenre && tr.genre === "Unknown") {
+                  // Even if this specific song wasn't in the top 200, classify its genre immediately!
+                  tr.genre = dominantGenre;
+                }
+              }
+              this.snapshot.last_source = "itunes";
+              this.getSnapshot();
+              this.emit();
+            }
+          }
+        } catch {
+          // ignore transient error
+        }
+        await new Promise((r) => setTimeout(r, 80));
+      }
+    };
+    await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
     serverlessDb.schedulePersist();
   }
 
@@ -629,6 +763,11 @@ class BrowserEnrichmentEngine {
       // STAGE 1: Batch Apple ID lookup (100 IDs/request -> ~2,500 tracks in seconds!)
       await this.runBatchAppleIdLookup(allTracks, signal);
 
+      // STAGE 1.5: Artist-catalog turbo sweep (1 request = up to 200 songs with real album, genre & cover!)
+      if (this.running && !signal.aborted) {
+        await this.runArtistCatalogSweep(allTracks, playCounts, signal);
+      }
+
       // Launch MusicBrainz Geo in background (non-blocking! never stalls album/track covers)
       const geoPromise =
         this.running && !signal.aborted
@@ -672,7 +811,7 @@ class BrowserEnrichmentEngine {
           .sort((a, b) => (playCounts.get(b.track_key) || 0) - (playCounts.get(a.track_key) || 0));
 
         let trIdx = 0;
-        const TR_CONCURRENCY = 5;
+        const TR_CONCURRENCY = 8;
         const runTrackWorker = async () => {
           let errs = 0;
           while (this.running && !signal.aborted && trIdx < pending.length) {
@@ -686,7 +825,7 @@ class BrowserEnrichmentEngine {
               errs = 0;
             } else if (ok) {
               errs = 0;
-              await new Promise((r) => setTimeout(r, 120));
+              await new Promise((r) => setTimeout(r, 50));
             } else {
               errs += 1;
               const backoff = Math.min(2500, 250 * Math.pow(2, Math.min(3, errs - 1)));

@@ -318,6 +318,9 @@ export async function handleServerlessApi(input: RequestInfo | URL, init?: Reque
       lyricEvents: parsedImport.lyricEvents,
     });
     await serverlessDb.persistNow();
+    if (inserted > 0) {
+      browserEnrichment.start();
+    }
 
     const platformLabels: Record<string, string> = {
       apple_music: "Apple Music",

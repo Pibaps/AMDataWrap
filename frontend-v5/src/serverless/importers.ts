@@ -803,7 +803,7 @@ function parseYoutubeJson(data: unknown): {
       ts: r.time,
       song: rawTitle,
       artist,
-      album: rawTitle,
+      album: "",
       playMs: 180_000,
       mediaMs: 210_000,
     });
@@ -837,6 +837,7 @@ function parseYoutubeHtml(htmlText: string): {
     if (links.length === 0) continue;
     const titleHref = decodeXmlEntities(links[0][1]);
     const song = decodeXmlEntities(links[0][2]).replace(WATCHED_PREFIX_RE, "").trim();
+    if (!song || /^https?:\/\//i.test(song)) continue;
     const artistRaw = links[1] ? decodeXmlEntities(links[1][2]) : "YouTube Music";
     const artist = artistRaw.replace(TOPIC_SUFFIX_RE, "").replace(/\s*VEVO$/i, "").trim() || "YouTube Music";
     const dateMatch = cleanBlock.match(/<br\s*\/?>\s*([^<>]+?)\s*<br\s*\/?>\s*<\/div>/i) ||
@@ -848,7 +849,7 @@ function parseYoutubeHtml(htmlText: string): {
       ts,
       song,
       artist,
-      album: song,
+      album: "",
       playMs: 210_000,
       mediaMs: 210_000,
       completionOverride: 1.0,

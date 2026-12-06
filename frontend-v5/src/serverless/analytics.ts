@@ -322,12 +322,14 @@ function aggregateAlbums(
   >();
 
   for (const e of events) {
-    if (!e.album_group_key) continue;
     const meta = trackMeta(e.track_key);
-    let rec = map.get(e.album_group_key);
+    const albumKey = meta?.album_group_key || e.album_group_key;
+    const albumName = meta?.album_name || e.album_name;
+    if (!albumKey) continue;
+    let rec = map.get(albumKey);
     if (!rec) {
       rec = {
-        name: e.album_name,
+        name: albumName,
         artist: e.artist_name,
         artistKey: e.artist_group_key,
         year: meta?.release_year ?? e.release_year,
@@ -338,7 +340,7 @@ function aggregateAlbums(
         first: e.date,
         compSum: 0,
       };
-      map.set(e.album_group_key, rec);
+      map.set(albumKey, rec);
     }
     rec.plays += 1;
     rec.total_ms += e.play_duration_ms;
@@ -429,8 +431,8 @@ function aggregateTracks(events: StoredPlayEvent[], metric: string): OverviewTra
         song: e.song_name,
         artist: e.artist_name,
         artistKey: e.artist_group_key,
-        album: e.album_name,
-        albumKey: e.album_group_key,
+        album: meta?.album_name || e.album_name,
+        albumKey: meta?.album_group_key || e.album_group_key,
         artwork: meta?.artwork_url ?? null,
         preview: meta?.preview_url ?? null,
         duration: meta?.duration_ms || e.media_duration_ms,
