@@ -143,7 +143,8 @@ export const App: React.FC = () => {
       : "MULTI-PLATEFORME";
 
   const activeProfile = profiles.find((p) => p.id === activeProfileId);
-  const isDemoActive = activeProfile?.name === "Démo — Salon d'écoute";
+  const isDemoActive =
+    activeProfile?.name === "Démo — Salon d'écoute" || activeProfile?.name === "Démo Vinyle";
 
   const activeAdvancedCount = [
     filters.month !== "all",
@@ -169,7 +170,7 @@ export const App: React.FC = () => {
   };
 
   return (
-    <div className="relative min-h-screen text-ink">
+    <div className="relative min-h-screen overflow-x-clip text-ink">
       {/* SINGLE PERSISTENT 3D LISTENING ROOM CANVAS (pauses RAF automatically off studio tab) */}
       <PersistentStageCanvas />
 

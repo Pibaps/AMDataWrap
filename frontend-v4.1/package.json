@@ -5,9 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 0.0.0.0 --port 5177",
-    "dev:static": "VITE_STANDALONE=true vite --host 0.0.0.0 --port 5178",
+    "dev:static": "node -e \"import('child_process').then(c=>c.execSync('npx vite --host 0.0.0.0 --port 5178',{stdio:'inherit',env:{...process.env,VITE_STANDALONE:'true'}}))\"",
     "build": "tsc -b && vite build",
-    "build:static": "VITE_STANDALONE=true tsc -b && VITE_STANDALONE=true vite build --outDir dist-static",
+    "build:static": "node -e \"import('child_process').then(c=>c.execSync('npx tsc -b && npx vite build --outDir dist-static',{stdio:'inherit',env:{...process.env,VITE_STANDALONE:'true'}}))\"",
     "preview": "vite preview --host 0.0.0.0 --port 5177",
     "preview:static": "vite preview --outDir dist-static --host 0.0.0.0 --port 5178",
     "test": "vitest run",

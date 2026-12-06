@@ -152,6 +152,16 @@ export async function handleServerlessApi(input: RequestInfo | URL, init?: Reque
     await serverlessDb.persistNow();
     return jsonResponse({ ok: true, profile_id: profile.id, events: serverlessDb.events.length });
   }
+  if ((path === "/api/demo/unload" || path === "/api/v4/demo/unload") && method === "POST") {
+    const demoProfiles = serverlessDb.profiles.filter(
+      (p) => p.name === "Démo Vinyle" || p.name === "Démo — Salon d'écoute"
+    );
+    for (const dp of demoProfiles) {
+      serverlessDb.deleteProfile(dp.id);
+    }
+    await serverlessDb.persistNow();
+    return jsonResponse({ ok: true, unloaded: demoProfiles.length });
+  }
 
   // --- Filters & Capabilities ---
   if (path === "/api/filters" && method === "GET") {
